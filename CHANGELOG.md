@@ -5,6 +5,12 @@
 - Hardened paste delivery with exact empty-composer placeholder receipts, a complete synthetic Command-V event sequence, and explicit delivered/unchanged/ambiguous outcomes. Focus loss or any other uncertainty remains ambiguous; ambiguous output is never resent or reported as pasted, while definitely unchanged output remains in the clipboard.
 - Reused the verified paste path for one-shot injection by capturing the current Accessibility text target at output time.
 
+## 0.6.0 (151)
+
+- Added an explicit DeepSeek workflow for complete-recording ASR and DeepSeek Flash text polish through Markpipe. Both stages use one independently stored Markpipe key, fixed destinations, no automatic provider switching, and no live-preview dependency.
+- Added a one-click DeepSeek workflow selection in Workflow while preserving independent recognition and polish choices. Missing Markpipe credentials block applying the route.
+- Expanded the packaged credential identity and read-only compatibility report from four to five app-owned Keychain services.
+
 ## 0.6.0 (150)
 
 - Added a read-only Models row to the menu-bar item that lists the live-preview source, final recognition and enabled text polish in processing order. It updates from saved workflow choices without changing providers.
