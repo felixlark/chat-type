@@ -6,6 +6,11 @@
 - Hardened paste delivery with exact empty-composer placeholder receipts, a complete synthetic Command-V event sequence, and explicit delivered/unchanged/ambiguous outcomes. Focus loss or any other uncertainty remains ambiguous; ambiguous output is never resent or reported as pasted, while definitely unchanged output remains in the clipboard.
 - Reused the verified paste path for one-shot injection by capturing the current Accessibility text target at output time.
 
+## 0.6.0 (155)
+
+- Select the newly appended History attempt after “按当前流程重跑” or Retry, so a newer successful result cannot remain hidden behind an older failed attempt.
+- Add a large “复制最终文本” action to the History text chain; it copies only the selected attempt’s accepted final text and stays disabled when that attempt has none.
+
 ## 0.6.0 (154)
 
 - Corrected the credential action label so it reads “DeepSeek API Key” instead of repeating “API”.
