@@ -60,6 +60,7 @@ enum ClipboardFallbackReason: Sendable, Equatable {
     case accessibilityPermissionRequired
     case noEditableTarget
     case originalTargetUnavailable
+    case pasteNotDelivered
 
     var statusDetail: String {
         switch self {
@@ -68,6 +69,8 @@ enum ClipboardFallbackReason: Sendable, Equatable {
             return "Copied to clipboard. Grant Accessibility access for auto-paste."
         case .originalTargetUnavailable:
             return "原输入框已变化或不可写；终稿已复制，请核对框内临时文字。"
+        case .pasteNotDelivered:
+            return "Automatic paste was not delivered; the transcript remains in the clipboard."
         case .noEditableTarget:
             return "Copied to clipboard"
         }
@@ -80,6 +83,8 @@ enum ClipboardFallbackReason: Sendable, Equatable {
             return "Accessibility permission is off, so ChatType left the text in the clipboard."
         case .originalTargetUnavailable:
             return "原输入框已变化或不可写；终稿已复制，请核对框内临时文字。"
+        case .pasteNotDelivered:
+            return "自动粘贴没有送达；终稿仍在剪贴板，可手动粘贴。"
         case .noEditableTarget:
             return "No editable cursor was found. Paste manually."
         }
@@ -104,16 +109,30 @@ enum PinnedPasteReceipt {
     static func matches(observed: String?, span: LiveTextSpan, inserted: String, placeholder: String?) -> Bool {
         if observed == span.replacing(with: inserted, current: span.original) { return true }
         // An empty web paragraph can expose either its placeholder plus LF or
-        // just LF as AXValue. Inserting content can remove that structural LF.
+        // just LF as AXValue. Codex can also expose the placeholder without a
+        // LF. Inserting content removes the placeholder and any structural LF.
         // Keep this alternative confined to an empty paragraph at its start.
         guard span.selection == NSRange(location: 0, length: 0) else { return false }
         let isEmptyParagraph = span.original == "\n"
-        let isPlaceholderParagraph = placeholder.map { !$0.isEmpty && span.original == $0 + "\n" } ?? false
+        let isPlaceholderParagraph = placeholder.map {
+            !$0.isEmpty && (span.original == $0 || span.original == $0 + "\n")
+        } ?? false
         guard isEmptyParagraph || isPlaceholderParagraph else { return false }
         // Chromium omits the empty paragraph separator once actual content
         // is inserted; other web editors retain it in their AXValue.
         return observed == inserted || observed == inserted + "\n"
     }
+}
+
+enum PasteEventRoute: Sendable, Equatable {
+    case application(pid_t)
+    case global
+}
+
+enum PinnedPasteObservation: Sendable, Equatable {
+    case delivered
+    case unchanged
+    case ambiguous
 }
 
 @MainActor
@@ -138,14 +157,23 @@ extension TextInjecting {
 @MainActor
 final class TextInjector: TextInjecting {
     private static let targetUIResponseBudgetNanoseconds: UInt64 = 1_000_000_000
+    private static let eventSpacingMicroseconds: useconds_t = 8_000
     private let pasteboard: NSPasteboard
-    private let sendPaste: @MainActor (pid_t?) throws -> Void
+    private let sendPaste: @MainActor (PasteEventRoute) throws -> Void
     private let settleAfterPaste: @MainActor () -> Void
+    private let receiptObservationBudgetNanoseconds: UInt64
+    private let receiptPollIntervalMicroseconds: useconds_t
 
     init(pasteboard: NSPasteboard = .general,
-         sendPaste: @escaping @MainActor (pid_t?) throws -> Void = TextInjector.postPaste,
-         settleAfterPaste: @escaping @MainActor () -> Void = { usleep(150_000) }) {
-        self.pasteboard = pasteboard; self.sendPaste = sendPaste; self.settleAfterPaste = settleAfterPaste
+         sendPaste: @escaping @MainActor (PasteEventRoute) throws -> Void = TextInjector.postPaste,
+         settleAfterPaste: @escaping @MainActor () -> Void = { usleep(150_000) },
+         receiptObservationBudgetNanoseconds: UInt64 = TextInjector.targetUIResponseBudgetNanoseconds,
+         receiptPollIntervalMicroseconds: useconds_t = 25_000) {
+        self.pasteboard = pasteboard
+        self.sendPaste = sendPaste
+        self.settleAfterPaste = settleAfterPaste
+        self.receiptObservationBudgetNanoseconds = receiptObservationBudgetNanoseconds
+        self.receiptPollIntervalMicroseconds = receiptPollIntervalMicroseconds
     }
 
     func copyToClipboard(text: String) throws -> InjectionOutcome {
@@ -175,23 +203,27 @@ final class TextInjector: TextInjecting {
         }
         // Keep post -> receipt synchronous on MainActor. Cancellation cannot
         // interleave a cancelled journal between the event and its receipt.
-        let receiptDeadline = DispatchTime.now().uptimeNanoseconds + Self.targetUIResponseBudgetNanoseconds
-        try sendPaste(target.processIdentifier)
+        try sendPaste(.application(target.processIdentifier))
         settleAfterPaste()
-        var observed = target.value
-        func matches() -> Bool {
-            PinnedPasteReceipt.matches(observed: observed, span: span, inserted: text, placeholder: placeholder)
+        let observation = observePinnedPaste(
+            text: text,
+            span: span,
+            target: target,
+            placeholder: placeholder
+        )
+
+        if observation == .unchanged {
+            guard pasteboard.changeCount == ownedChangeCount else {
+                throw InjectionError.clipboardChanged
+            }
         }
-        // Reuse the existing target-UI response budget for this separate
-        // receipt phase. An AX IPC call can itself outlast the polling window.
-        while !matches(), DispatchTime.now().uptimeNanoseconds < receiptDeadline {
-            usleep(25_000)
-            observed = target.value
-        }
-        guard matches() else {
-            let observedLength = observed?.utf16.count ?? -1
-            let breaks = observed?.filter { $0 == "\n" }.count ?? -1
-            logger.error("Pinned paste receipt unavailable: originalUTF16=\(span.original.utf16.count, privacy: .public), insertedUTF16=\(text.utf16.count, privacy: .public), observedUTF16=\(observedLength, privacy: .public), observedParagraphBreaks=\(breaks, privacy: .public)")
+
+        switch observation {
+        case .delivered:
+            break
+        case .unchanged:
+            return .copiedToClipboard(reason: .pasteNotDelivered)
+        case .ambiguous:
             throw EditorDeliveryError.outputUnknown
         }
         if let snapshot {
@@ -202,6 +234,39 @@ final class TextInjector: TextInjecting {
             }
         }
         return .pasted
+    }
+
+    private func observePinnedPaste(
+        text: String,
+        span: LiveTextSpan,
+        target: any PinnedPasteTarget,
+        placeholder: String?
+    ) -> PinnedPasteObservation {
+        let deadline = DispatchTime.now().uptimeNanoseconds + receiptObservationBudgetNanoseconds
+        var observed = target.value
+        var changed = observed != span.original
+        var focusLost = !target.hasPasteFocus(selection: span.selection)
+
+        while true {
+            if PinnedPasteReceipt.matches(
+                observed: observed,
+                span: span,
+                inserted: text,
+                placeholder: placeholder
+            ) {
+                return .delivered
+            }
+            guard DispatchTime.now().uptimeNanoseconds < deadline else { break }
+            usleep(receiptPollIntervalMicroseconds)
+            observed = target.value
+            changed = changed || observed != span.original
+            focusLost = focusLost || !target.hasPasteFocus(selection: span.selection)
+        }
+
+        let observedLength = observed?.utf16.count ?? -1
+        let breaks = observed?.filter { $0 == "\n" }.count ?? -1
+        logger.error("Pinned paste receipt unavailable: originalUTF16=\(span.original.utf16.count, privacy: .public), insertedUTF16=\(text.utf16.count, privacy: .public), observedUTF16=\(observedLength, privacy: .public), observedParagraphBreaks=\(breaks, privacy: .public), changed=\(changed, privacy: .public), focusLost=\(focusLost, privacy: .public)")
+        return changed || focusLost ? .ambiguous : .unchanged
     }
     private let logger = Logger(
         subsystem: AppIdentity.loggingSubsystem,
@@ -272,6 +337,21 @@ final class TextInjector: TextInjecting {
             copyToPasteboard(text)
             return .copiedToClipboard(reason: reason)
         case .keyPressPaste:
+            if let context = launchAppContext ?? LaunchAppContext.current(),
+               let target = AXLiveTextTarget.capture(context),
+               let value = target.value,
+               let selection = target.selection,
+               let span = LiveTextSpan(value: value, selection: selection) {
+                var configuration = InjectionConfig()
+                configuration.preserveClipboard = preserveClipboard
+                configuration.restoreDelayMilliseconds = restoreDelayMilliseconds
+                return try injectPinned(
+                    text: text,
+                    span: span,
+                    target: target,
+                    configuration: configuration
+                )
+            }
             return try pasteUsingClipboard(
                 text: text,
                 preserveClipboard: preserveClipboard,
@@ -303,7 +383,7 @@ final class TextInjector: TextInjecting {
             return .copiedToClipboard(reason: .noEditableTarget)
         }
 
-        try sendPaste(nil)
+        try sendPaste(.global)
         let ownedChangeCount = pasteboard.changeCount
         if let snapshot {
             Task { @MainActor in
@@ -316,23 +396,29 @@ final class TextInjector: TextInjecting {
         return .pasted
     }
 
-    private static func postPaste(to processIdentifier: pid_t?) throws {
+    private static func postPaste(on route: PasteEventRoute) throws {
         guard
-            let source = CGEventSource(stateID: .hidSystemState),
+            let source = CGEventSource(stateID: .privateState),
+            let commandDown = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: true),
             let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
-            let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false)
+            let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false),
+            let commandUp = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: false)
         else {
             throw InjectionError.keyEventFailed
         }
 
+        commandDown.flags = .maskCommand
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
-        if let processIdentifier {
-            keyDown.postToPid(processIdentifier)
-            keyUp.postToPid(processIdentifier)
-        } else {
-            keyDown.post(tap: .cghidEventTap)
-            keyUp.post(tap: .cghidEventTap)
+
+        for event in [commandDown, keyDown, keyUp, commandUp] {
+            switch route {
+            case .application(let processIdentifier):
+                event.postToPid(processIdentifier)
+            case .global:
+                event.post(tap: .cghidEventTap)
+            }
+            usleep(Self.eventSpacingMicroseconds)
         }
     }
 

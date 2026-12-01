@@ -137,7 +137,7 @@ final class InputWindowAnchor {
 }
 
 @MainActor
-private final class AXLiveTextTarget: LiveTextTarget, PinnedPasteTarget {
+final class AXLiveTextTarget: LiveTextTarget, PinnedPasteTarget {
     let element: AXUIElement
     let window: InputWindowAnchor?
     let selected: NSRange?
@@ -158,7 +158,7 @@ private final class AXLiveTextTarget: LiveTextTarget, PinnedPasteTarget {
             selected = AXValueGetValue(raw as! AXValue, .cfRange, &r) ? NSRange(location: r.location, length: r.length) : nil
         } else { selected = nil }
     }
-    static func capture(_ context: LaunchAppContext?) -> (any LiveTextTarget)? {
+    static func capture(_ context: LaunchAppContext?) -> AXLiveTextTarget? {
         guard let context, AXIsProcessTrusted(),
               let element = axElement(AXUIElementCreateApplication(context.processIdentifier), kAXFocusedUIElementAttribute),
               [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(axAttribute(element, kAXRoleAttribute) as? String ?? ""),
