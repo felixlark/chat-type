@@ -320,6 +320,7 @@ struct PreferencesView: View {
                             : Color.clear
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .padding(.horizontal, 8)
