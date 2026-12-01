@@ -9,6 +9,12 @@
 
 ## Repo Scope
 
+主管在既有主 Issue 核对授权、原专员、暂停、待答和结果未知的操作。每项实施只绑定一个原案和一名专员，复用原线程；在 Issue 记录线程 ID，在该线程记录原案 URL，并读回标题 `专员 #<编号>｜<具体事项>`。普通讨论无需立项。
+
+同一工作树、设置栈集成及安装现场各由一名已登记的写入人操作。接手前在原案记录候选、未提交改动归属与交接状态；保留暂停事项，先对账结果未知的操作。从干净的集成基线提交 PR，评审通过后按依赖集成。
+
+主管分别核对候选、评审、合并、安装和受影响的真实用户旅程。主管巡办以实际到达本线程的事件或调度运行记录验收。
+
 - Owner/escalation: the user for product behavior, installed app state, and release copy.
 - This repo owns the native macOS dictation app `ChatType`, packaged output under `dist/`, and the installed app path `/Applications/ChatType.app`.
 - The live app path is authoritative for permission and interaction verification; `dist/ChatType.app` is packaging output only.
