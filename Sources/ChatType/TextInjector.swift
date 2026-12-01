@@ -245,6 +245,7 @@ final class TextInjector: TextInjecting {
         let deadline = DispatchTime.now().uptimeNanoseconds + receiptObservationBudgetNanoseconds
         var observed = target.value
         var changed = observed != span.original
+        var focusLost = !target.hasPasteFocus(selection: span.selection)
 
         while true {
             if PinnedPasteReceipt.matches(
@@ -259,12 +260,13 @@ final class TextInjector: TextInjecting {
             usleep(receiptPollIntervalMicroseconds)
             observed = target.value
             changed = changed || observed != span.original
+            focusLost = focusLost || !target.hasPasteFocus(selection: span.selection)
         }
 
         let observedLength = observed?.utf16.count ?? -1
         let breaks = observed?.filter { $0 == "\n" }.count ?? -1
-        logger.error("Pinned paste receipt unavailable: originalUTF16=\(span.original.utf16.count, privacy: .public), insertedUTF16=\(text.utf16.count, privacy: .public), observedUTF16=\(observedLength, privacy: .public), observedParagraphBreaks=\(breaks, privacy: .public), changed=\(changed, privacy: .public)")
-        return changed ? .ambiguous : .unchanged
+        logger.error("Pinned paste receipt unavailable: originalUTF16=\(span.original.utf16.count, privacy: .public), insertedUTF16=\(text.utf16.count, privacy: .public), observedUTF16=\(observedLength, privacy: .public), observedParagraphBreaks=\(breaks, privacy: .public), changed=\(changed, privacy: .public), focusLost=\(focusLost, privacy: .public)")
+        return changed || focusLost ? .ambiguous : .unchanged
     }
     private let logger = Logger(
         subsystem: AppIdentity.loggingSubsystem,

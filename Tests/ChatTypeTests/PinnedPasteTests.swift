@@ -88,7 +88,7 @@ import Testing
     #expect(board.string(forType: .string) == "终稿")
 }
 
-@Test @MainActor func focusLossAfterUnchangedPasteNeverClaimsSuccessOrPostsAgain() throws {
+@Test @MainActor func focusLossAfterUnchangedPasteRemainsUnknownWithoutPostingAgain() throws {
     let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
     let pin = PasteProbe()
     let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
@@ -97,13 +97,17 @@ import Testing
         routes.append(route)
         pin.focus = false
     })
-    let outcome = try injector.injectPinned(
-        text: "终稿",
-        span: span,
-        target: pin,
-        configuration: InjectionConfig()
-    )
-    #expect(outcome == .copiedToClipboard(reason: .pasteNotDelivered))
+    do {
+        _ = try injector.injectPinned(
+            text: "终稿",
+            span: span,
+            target: pin,
+            configuration: InjectionConfig()
+        )
+        Issue.record("Focus loss must remain ambiguous")
+    } catch {
+        #expect(error is EditorDeliveryError)
+    }
     #expect(routes == [.application(pin.processIdentifier)])
 }
 
