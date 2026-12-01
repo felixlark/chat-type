@@ -46,7 +46,8 @@ struct StatusMenuButtonPresentation {
 final class StatusMenuController: NSObject, StatusMenuUpdating {
     private static let autosaveName = "ChatTypeMenuBarItemV2"
 
-    private let statusItem: NSStatusItem
+    let statusItem: NSStatusItem
+    private let menu = NSMenu()
     private let stateItem = NSMenuItem(title: "State: idle", action: nil, keyEquivalent: "")
     private let detailItem = NSMenuItem(title: "Ready", action: nil, keyEquivalent: "")
     private let modelsItem = NSMenuItem(title: "Models: —", action: nil, keyEquivalent: "")
@@ -93,7 +94,6 @@ final class StatusMenuController: NSObject, StatusMenuUpdating {
     }
 
     private func configureMenu() {
-        let menu = NSMenu()
         menu.addItem(stateItem)
         menu.addItem(detailItem)
         menu.addItem(modelsItem)
@@ -123,7 +123,10 @@ final class StatusMenuController: NSObject, StatusMenuUpdating {
         quitItem.target = self
         menu.addItem(quitItem)
 
-        statusItem.menu = menu
+        guard let button = statusItem.button else { return }
+        button.target = self
+        button.action = #selector(openSettings)
+        button.menu = menu
     }
 
     @objc
