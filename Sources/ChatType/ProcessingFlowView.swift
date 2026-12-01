@@ -152,6 +152,7 @@ struct ProcessingFlowView<RecognitionOptions: View, PolishOptions: View, TermsOp
                         .padding(.vertical, 15)
                         .background(selected == stage.id ? Color.accentColor.opacity(0.11) : Color.clear)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Processing step: \(stage.title)")
