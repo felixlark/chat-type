@@ -661,8 +661,9 @@ final class AppCoordinator {
                         detail: self.statusDetail(for: outcome)
                     )
                     self.overlay.showResult(text: prepared.finalText, outcome: outcome)
-                    if case .copiedToClipboard(reason: .originalTargetUnavailable) = outcome {
-                        self.notifier.notify(title: "ChatType · 终稿已复制", body: ClipboardFallbackReason.originalTargetUnavailable.overlaySubtitle)
+                    if case .copiedToClipboard(let reason) = outcome,
+                       reason == .originalTargetUnavailable || reason == .pasteNotDelivered {
+                        self.notifier.notify(title: "ChatType · 终稿已复制", body: reason.overlaySubtitle)
                     }
                     if let reason = prepared.stages?.polishProtectionReason {
                         self.statusMenu?.update(state: .ready, detail: reason)

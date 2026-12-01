@@ -1,3 +1,11 @@
+## Paste receipt hardening (2026-12-01)
+
+Some web composers expose placeholder text as their entire AXValue. Codex can return `Ask for follow-up changes` without a trailing newline; after a real paste, the same control returns only the final text. Receipt matching therefore treats a placeholder-only value as empty only when the selection is at offset zero, and still requires the observed value to equal the inserted text or that text plus one newline. Arbitrary surrounding text never matches.
+
+The synthetic paste is one complete chord: left Command down, V down, V up, left Command up, with 8 ms between events and a private event source. The event is sent once. Output observation is classified as `delivered`, `unchanged`, or `ambiguous`: only `delivered` reports success; `unchanged` preserves the transcript in the clipboard without claiming a paste; `ambiguous` retains `outputUnknown`, does not restore the clipboard, and never resends the event.
+
+When a recording did not pin a target at capture time, one-shot injection now captures the current AX text target before output and uses the same receipt and conservative fallback path. Tests cover placeholder-only Codex receipts, delayed exact receipts, clipboard ownership, focus loss, selection changes, empty web paragraphs, and UTF-16 emoji selections.
+
 ## 144 词条生效核验与大词库索引复用（2026-11-16）
 
 词库有 18,796 条时，失败录音快照及已保存配置均没有 `interactiond`、`contextd`、`taskd`。安装版界面经实际编辑、Add Term、Save Settings 后，三个词进入保存配置；随后增加 `interaction d → interactiond`、`context d → contextd`、`task d → taskd` 三条明确的 Replacement，并将同样的拆词写法写入对应术语的 aliases，使其在豆包整理前完成对齐。原始失败识别中的 `and d`、`contacts d` 没有足够信息作唯一还原，不建立猜测映射。此前新增为何没有进入配置仍未确认，不归咎于用户未点按钮。

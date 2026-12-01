@@ -29,29 +29,109 @@ import Testing
     func write(_ value: String, caret: Int) -> LiveTextWriteResult { writes += 1; return .rejected }
 }
 
+@MainActor private func makeTestInjector(
+    pasteboard: NSPasteboard,
+    sendPaste: @escaping @MainActor (PasteEventRoute) throws -> Void,
+    settleAfterPaste: @escaping @MainActor () -> Void = {}
+) -> TextInjector {
+    TextInjector(
+        pasteboard: pasteboard,
+        sendPaste: sendPaste,
+        settleAfterPaste: settleAfterPaste,
+        receiptObservationBudgetNanoseconds: 30_000_000,
+        receiptPollIntervalMicroseconds: 5_000
+    )
+}
+
 @Test @MainActor func webTargetRestoresOriginalPinAndUsesOneVerifiedNativePaste() async throws {
     let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
     let pin = PasteProbe(), target = WebInputProbe(pin)
-    var posts: [pid_t?] = []
-    let injector = TextInjector(pasteboard: board, sendPaste: { pid in
-        posts.append(pid); pin.value = "前🙂终稿后"
-    }, settleAfterPaste: {})
+    var posts: [PasteEventRoute] = []
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { route in
+        posts.append(route); pin.value = "前🙂终稿后"
+    })
     let input = LiveTextInput(capture: { _ in target })
     input.begin(context: nil, enabled: true)
     #expect(try await input.finish("终稿", injector: injector) == .pasted)
-    #expect(posts == [pin.processIdentifier] && target.writes == 0)
+    #expect(posts == [.application(pin.processIdentifier)] && target.writes == 0)
     #expect(pin.requested == [NSRange(location: 3, length: 2)])
 }
 
-@Test @MainActor func unacknowledgedNativePasteNeverPostsTwiceOrClaimsSuccess() throws {
+@Test @MainActor func ambiguousNativePasteNeverPostsTwiceOrClaimsSuccess() throws {
     let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
     let pin = PasteProbe()
     let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
     var posts = 0
-    let injector = TextInjector(pasteboard: board, sendPaste: { _ in posts += 1 }, settleAfterPaste: {})
-    do { _ = try injector.injectPinned(text: "终稿", span: span, target: pin, configuration: InjectionConfig()); Issue.record("Missing receipt must remain unknown") }
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in
+        posts += 1
+        pin.value = "editor changed independently"
+    })
+    do { _ = try injector.injectPinned(text: "终稿", span: span, target: pin, configuration: InjectionConfig()); Issue.record("Changed but unconfirmed content must remain unknown") }
     catch { #expect(error is EditorDeliveryError) }
-    #expect(posts == 1 && pin.value == span.original)
+    #expect(posts == 1)
+}
+
+@Test @MainActor func unchangedNativePasteFallsBackToClipboardAfterOneEvent() throws {
+    let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+    let pin = PasteProbe()
+    let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
+    var routes: [PasteEventRoute] = []
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { routes.append($0) })
+    let outcome = try injector.injectPinned(
+        text: "终稿",
+        span: span,
+        target: pin,
+        configuration: InjectionConfig()
+    )
+    #expect(outcome == .copiedToClipboard(reason: .pasteNotDelivered))
+    #expect(routes == [.application(pin.processIdentifier)])
+    #expect(board.string(forType: .string) == "终稿")
+}
+
+@Test @MainActor func focusLossAfterUnchangedPasteNeverClaimsSuccessOrPostsAgain() throws {
+    let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+    let pin = PasteProbe()
+    let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
+    var routes: [PasteEventRoute] = []
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { route in
+        routes.append(route)
+        pin.focus = false
+    })
+    let outcome = try injector.injectPinned(
+        text: "终稿",
+        span: span,
+        target: pin,
+        configuration: InjectionConfig()
+    )
+    #expect(outcome == .copiedToClipboard(reason: .pasteNotDelivered))
+    #expect(routes == [.application(pin.processIdentifier)])
+}
+
+@Test @MainActor func clipboardChangeAfterUnchangedPasteRemainsAnExplicitFailure() throws {
+    let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+    let pin = PasteProbe()
+    let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
+    var routes: [PasteEventRoute] = []
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { route in
+        routes.append(route)
+        if route == .application(pin.processIdentifier) {
+            board.clearContents()
+            board.setString("later user copy", forType: .string)
+        }
+    })
+    do {
+        _ = try injector.injectPinned(
+            text: "终稿",
+            span: span,
+            target: pin,
+            configuration: InjectionConfig()
+        )
+        Issue.record("Changed clipboard must not be presented as a usable clipboard fallback")
+    } catch {
+        #expect(error as? InjectionError == .clipboardChanged)
+    }
+    #expect(routes == [.application(pin.processIdentifier)])
+    #expect(board.string(forType: .string) == "later user copy")
 }
 
 @Test @MainActor func delayedExactNativeReceiptIsObservedWithoutPostingAgain() throws {
@@ -65,7 +145,10 @@ import Testing
             if postReads == 2 { pin.value = "前🙂终稿后" }
         }
     }
-    let injector = TextInjector(pasteboard: board, sendPaste: { _ in posts += 1 }, settleAfterPaste: {})
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { route in
+        #expect(route == .application(pin.processIdentifier))
+        posts += 1
+    })
     #expect(try injector.injectPinned(text: "终稿", span: span, target: pin, configuration: InjectionConfig()) == .pasted)
     #expect(posts == 1 && postReads == 2)
 }
@@ -76,7 +159,10 @@ import Testing
     let pin = PasteProbe()
     let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
     var posts = 0
-    let injector = TextInjector(pasteboard: board, sendPaste: { _ in posts += 1 }, settleAfterPaste: {})
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in
+        posts += 1
+        pin.value = "unrelated editor content"
+    })
     var config = InjectionConfig(); config.preserveClipboard = true; config.restoreDelayMilliseconds = 0
     do { _ = try injector.injectPinned(text: "终稿", span: span, target: pin, configuration: config); Issue.record("Missing receipt must remain unknown") }
     catch { #expect(error is EditorDeliveryError) }
@@ -90,7 +176,7 @@ import Testing
     pin.onCheck = { count in if count == 2 { pin.focus = false } }
     let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
     var posts = 0
-    let injector = TextInjector(pasteboard: board, sendPaste: { _ in posts += 1 }, settleAfterPaste: {})
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in posts += 1 })
     #expect(try injector.injectPinned(text: "终稿", span: span, target: pin, configuration: InjectionConfig()) == .copiedToClipboard(reason: .originalTargetUnavailable))
     #expect(posts == 0 && pin.value == span.original)
 }
@@ -101,7 +187,7 @@ import Testing
     pin.onCheck = { count in if count == 2 { board.clearContents(); board.setString("later user copy", forType: .string) } }
     let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
     var posts = 0
-    let injector = TextInjector(pasteboard: board, sendPaste: { _ in posts += 1 }, settleAfterPaste: {})
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in posts += 1 })
     do { _ = try injector.injectPinned(text: "终稿", span: span, target: pin, configuration: InjectionConfig()); Issue.record("Changed clipboard must stop output") }
     catch { #expect(error as? InjectionError == .clipboardChanged) }
     #expect(posts == 0 && board.string(forType: .string) == "later user copy")
@@ -113,7 +199,7 @@ func clipboardRestoresOnlyAfterReceiptAndOnlyWhileStillOwned(newCopy: Bool) asyn
     board.setString("original clipboard", forType: .string)
     let pin = PasteProbe()
     let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
-    let injector = TextInjector(pasteboard: board, sendPaste: { _ in
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in
         #expect(board.string(forType: .string) == "终稿")
     }, settleAfterPaste: {
         #expect(board.string(forType: .string) == "终稿")
@@ -157,9 +243,9 @@ func clipboardRestoresOnlyAfterReceiptAndOnlyWhileStillOwned(newCopy: Bool) asyn
     let pin = PasteProbe(); pin.value = "\n"
     let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 0, length: 0)))
     var posts = 0
-    let injector = TextInjector(pasteboard: board, sendPaste: { _ in
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in
         posts += 1; pin.value = "原输入框收到终稿。"
-    }, settleAfterPaste: {})
+    })
     #expect(try injector.injectPinned(text: "原输入框收到终稿。", span: span, target: pin, configuration: InjectionConfig()) == .pasted)
     #expect(posts == 1)
 }
@@ -169,8 +255,26 @@ func nativePasteUsesCapturedPlaceholderLabelForReceipt(observed: String) throws 
     let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
     let pin = PasteProbe(); pin.value = "Work with Codex\n"; pin.placeholderLabel = "Work with Codex"
     let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 0, length: 0)))
-    let injector = TextInjector(pasteboard: board, sendPaste: { _ in
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in
         pin.placeholderLabel = nil; pin.value = observed
-    }, settleAfterPaste: {})
+    })
     #expect(try injector.injectPinned(text: "终稿", span: span, target: pin, configuration: InjectionConfig()) == .pasted)
+}
+
+@Test @MainActor func codexPlaceholderWithoutParagraphBreakIsNotTreatedAsUserText() throws {
+    let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+    let pin = PasteProbe()
+    pin.value = "Ask for follow-up changes"
+    pin.placeholderLabel = "Ask for follow-up changes"
+    let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 0, length: 0)))
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in
+        pin.placeholderLabel = nil
+        pin.value = "把它做成一个 Skill 吧。"
+    })
+    #expect(try injector.injectPinned(
+        text: "把它做成一个 Skill 吧。",
+        span: span,
+        target: pin,
+        configuration: InjectionConfig()
+    ) == .pasted)
 }

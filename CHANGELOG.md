@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Hardened paste delivery with exact empty-composer placeholder receipts, a complete synthetic Command-V event sequence, and explicit delivered/unchanged/ambiguous outcomes. Ambiguous output is never resent or reported as pasted; definitely unchanged output remains in the clipboard.
+- Reused the verified paste path for one-shot injection by capturing the current Accessibility text target at output time.
+
 ## 0.6.0 (150)
 
 - Added a read-only Models row to the menu-bar item that lists the live-preview source, final recognition and enabled text polish in processing order. It updates from saved workflow choices without changing providers.
