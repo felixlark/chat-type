@@ -66,6 +66,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func show() {
+        _ = NSApp.setActivationPolicy(.regular)
         if let window,
            !window.isVisible || !PreferencesWindowPlacement.isBuiltIn(window.screen) {
             applyDefaultPlacement(to: window)
@@ -86,6 +87,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        _ = NSApp.setActivationPolicy(.accessory)
         onClose()
     }
 }

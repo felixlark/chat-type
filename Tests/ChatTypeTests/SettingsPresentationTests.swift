@@ -52,6 +52,34 @@ func settingsWindowCommandQInvokesQuitHandler() throws {
     #expect(didRequestQuit)
 }
 
+@Test @MainActor
+func settingsWindowCommandWClosesWindow() throws {
+    let window = CommandClosingWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+        styleMask: [.titled, .closable],
+        backing: .buffered,
+        defer: false,
+        onQuit: {}
+    )
+    window.isReleasedWhenClosed = false
+    window.orderFront(nil)
+    let event = try #require(NSEvent.keyEvent(
+        with: .keyDown,
+        location: .zero,
+        modifierFlags: .command,
+        timestamp: 0,
+        windowNumber: window.windowNumber,
+        context: nil,
+        characters: "w",
+        charactersIgnoringModifiers: "w",
+        isARepeat: false,
+        keyCode: 13
+    ))
+
+    #expect(window.performKeyEquivalent(with: event))
+    #expect(!window.isVisible)
+}
+
 @MainActor
 private final class RecordingStatusMenu: StatusMenuUpdating {
     private(set) var ensureVisibleCount = 0
