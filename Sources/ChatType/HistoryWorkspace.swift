@@ -348,6 +348,7 @@ struct HistoryWorkspaceView: View {
                                         : Color.clear
                                 )
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -665,6 +666,7 @@ private struct HistoryDetailView: View {
             .frame(height: 26)
             .background(Color(nsColor: .controlBackgroundColor))
             .clipShape(Capsule())
+            .contentShape(Capsule())
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -759,6 +761,7 @@ private struct HistoryDetailView: View {
                         lineWidth: 1
                     )
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(stage.position.title)：\(stage.detail)")
@@ -944,6 +947,7 @@ private struct HistoryAudioPlayerView: View {
                     .foregroundStyle(.white)
                     .background(Color.accentColor)
                     .clipShape(Circle())
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(model.isPlaying ? "暂停" : "播放原始语音")

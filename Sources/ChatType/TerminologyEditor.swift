@@ -161,14 +161,20 @@ struct TerminologyEditor: View {
                 if !rows.isEmpty {
                     Text("\(page * rowsPerPage + 1)–\(min((page + 1) * rowsPerPage, rows.count))")
                         .font(SettingsTypography.detail).monospacedDigit().foregroundStyle(.secondary)
-                    Button { page -= 1 } label: { Image(systemName: "chevron.left") }
+                    Button { page -= 1 } label: {
+                        Image(systemName: "chevron.left")
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
                         .disabled(page == 0).accessibilityLabel("Previous entries")
                         .font(.system(size: 12, weight: .semibold))
-                        .frame(width: 28, height: 28)
-                    Button { page += 1 } label: { Image(systemName: "chevron.right") }
+                    Button { page += 1 } label: {
+                        Image(systemName: "chevron.right")
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
                         .disabled((page + 1) * rowsPerPage >= rows.count).accessibilityLabel("Next entries")
                         .font(.system(size: 12, weight: .semibold))
-                        .frame(width: 28, height: 28)
                 }
                 if importing || indexing { ProgressView().controlSize(.small) }
                 if let message { Text(message).font(SettingsTypography.detail).foregroundStyle(error ? .red : .secondary).lineLimit(2) }
