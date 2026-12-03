@@ -72,7 +72,7 @@ struct PreferencesView: View {
     let onSave: (AppConfig) -> Result<Void, any Error>
     let onImportAppleContactRemarks: () async -> Result<TerminologyImportResult, any Error>
     let onImportWeixinRemarks: () async -> Result<TerminologyImportResult, any Error>
-    let onLoadHistoryIndex: @Sendable () throws -> RecoveryHistoryIndex
+    let onLoadHistoryPage: @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage
     let onLoadHistoryRecord: @Sendable (UUID) throws -> RecoveryRecord?
     let recoveryDirectoryURL: URL
     let onRetryRecoveryRecord: (RecoveryRecord, UUID?) -> Void
@@ -86,7 +86,7 @@ struct PreferencesView: View {
         onSave: @escaping (AppConfig) -> Result<Void, any Error>,
         onImportAppleContactRemarks: @escaping () async -> Result<TerminologyImportResult, any Error>,
         onImportWeixinRemarks: @escaping () async -> Result<TerminologyImportResult, any Error>,
-        onLoadHistoryIndex: @escaping @Sendable () throws -> RecoveryHistoryIndex,
+        onLoadHistoryPage: @escaping @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage,
         onLoadHistoryRecord: @escaping @Sendable (UUID) throws -> RecoveryRecord?,
         recoveryDirectoryURL: URL,
         onRetryRecoveryRecord: @escaping (RecoveryRecord, UUID?) -> Void,
@@ -107,7 +107,7 @@ struct PreferencesView: View {
         _usage = StateObject(wrappedValue: SettingsResource(SettingsPolishUsage()) { try SettingsPolishUsage.read() })
         _historyWorkspace = StateObject(wrappedValue: HistoryWorkspaceModel(
             recoveryDirectoryURL: recoveryDirectoryURL,
-            onLoadIndex: onLoadHistoryIndex,
+            onLoadPage: onLoadHistoryPage,
             onLoadRecord: onLoadHistoryRecord
         ))
         _copiedDeviceCode = State(initialValue: nil)
@@ -116,7 +116,7 @@ struct PreferencesView: View {
         self.onSave = onSave
         self.onImportAppleContactRemarks = onImportAppleContactRemarks
         self.onImportWeixinRemarks = onImportWeixinRemarks
-        self.onLoadHistoryIndex = onLoadHistoryIndex
+        self.onLoadHistoryPage = onLoadHistoryPage
         self.onLoadHistoryRecord = onLoadHistoryRecord
         self.recoveryDirectoryURL = recoveryDirectoryURL
         self.onRetryRecoveryRecord = onRetryRecoveryRecord

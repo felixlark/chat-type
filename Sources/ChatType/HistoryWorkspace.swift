@@ -2,7 +2,7 @@ import AppKit
 import AVFoundation
 import SwiftUI
 
-enum HistoryFilter: String, CaseIterable, Identifiable {
+enum HistoryFilter: String, CaseIterable, Identifiable, Sendable {
     case all
     case output
     case anomaly
@@ -40,31 +40,40 @@ final class HistoryWorkspaceModel: ObservableObject {
     @Published private(set) var index = RecoveryHistoryIndex(records: [], unreadableCount: 0)
     @Published var selectedRecordID: UUID?
     @Published var selectedAttemptID: UUID?
-    @Published var query = ""
-    @Published var filter: HistoryFilter = .all
+    @Published private(set) var query = ""
+    @Published private(set) var filter: HistoryFilter = .all
     @Published private(set) var selectedRecord: RecoveryRecord?
     @Published private(set) var isLoadingIndex = false
     @Published private(set) var isLoadingRecord = false
+    @Published private(set) var isLoadingOlder = false
+    @Published private(set) var totalCount = 0
+    @Published private(set) var hasMore = false
     @Published private(set) var indexError: String?
+    @Published private(set) var loadOlderError: String?
     @Published private(set) var recordError: String?
 
+    nonisolated static let pageSize = 10
+
     private let recoveryDirectoryURL: URL
-    private let onLoadIndex: @Sendable () throws -> RecoveryHistoryIndex
+    private let onLoadPage: @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage
     private let onLoadRecord: @Sendable (UUID) throws -> RecoveryRecord?
     private var indexTask: Task<Void, Never>?
+    private var olderTask: Task<Void, Never>?
     private var recordTask: Task<Void, Never>?
+    private var criteriaTask: Task<Void, Never>?
     private var indexGeneration = UUID()
     private var recordGeneration = UUID()
     private var pendingRecordUpdates: [UUID: RecoveryHistorySummary] = [:]
+    private var nextCursor: RecoveryHistoryPageCursor?
     private var hasActivated = false
 
     init(
         recoveryDirectoryURL: URL,
-        onLoadIndex: @escaping @Sendable () throws -> RecoveryHistoryIndex,
+        onLoadPage: @escaping @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage,
         onLoadRecord: @escaping @Sendable (UUID) throws -> RecoveryRecord?
     ) {
         self.recoveryDirectoryURL = recoveryDirectoryURL
-        self.onLoadIndex = onLoadIndex
+        self.onLoadPage = onLoadPage
         self.onLoadRecord = onLoadRecord
     }
 
@@ -107,16 +116,43 @@ final class HistoryWorkspaceModel: ObservableObject {
         refreshIndex()
     }
 
+    func setFilter(_ value: HistoryFilter) {
+        guard filter != value else { return }
+        criteriaTask?.cancel()
+        filter = value
+        refreshIndex()
+    }
+
+    func setQuery(_ value: String) {
+        guard query != value else { return }
+        query = value
+        criteriaTask?.cancel()
+        criteriaTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled, let self else { return }
+            self.refreshIndex()
+        }
+    }
+
     func refreshIndex() {
+        criteriaTask?.cancel()
         indexGeneration = UUID()
         let generation = indexGeneration
         isLoadingIndex = true
+        isLoadingOlder = false
         indexError = nil
-        let loader = onLoadIndex
+        loadOlderError = nil
+        nextCursor = nil
+        hasMore = false
+        let loader = onLoadPage
+        let filter = filter
+        let query = query
         indexTask?.cancel()
+        olderTask?.cancel()
+        olderTask = nil
         indexTask = Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
-                Result { try loader() }
+                Result { try loader(Self.pageSize, nil, filter, query) }
             }.value
             guard let self, self.indexGeneration == generation else { return }
             self.isLoadingIndex = false
@@ -130,6 +166,9 @@ final class HistoryWorkspaceModel: ObservableObject {
                 records.sort { $0.timestamp > $1.timestamp }
                 self.pendingRecordUpdates.removeAll()
                 self.index = RecoveryHistoryIndex(records: records, unreadableCount: loaded.unreadableCount)
+                self.totalCount = loaded.totalCount
+                self.nextCursor = loaded.nextCursor
+                self.hasMore = loaded.hasMore
                 self.indexError = nil
                 let selectedStillExists = records.contains { $0.id == self.selectedRecordID }
                 if !selectedStillExists {
@@ -144,6 +183,36 @@ final class HistoryWorkspaceModel: ObservableObject {
                 }
             case .failure(let error):
                 self.indexError = error.localizedDescription
+            }
+        }
+    }
+
+    func loadOlder() {
+        guard let nextCursor, !isLoadingIndex, !isLoadingOlder else { return }
+        let generation = indexGeneration
+        isLoadingOlder = true
+        loadOlderError = nil
+        let loader = onLoadPage
+        let filter = filter
+        let query = query
+        let existingIDs = Set(index.records.map(\.id))
+        olderTask?.cancel()
+        olderTask = Task { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                Result { try loader(Self.pageSize, nextCursor, filter, query) }
+            }.value
+            guard let self, self.indexGeneration == generation else { return }
+            self.isLoadingOlder = false
+            switch result {
+            case .success(let loaded):
+                let appended = loaded.records.filter { !existingIDs.contains($0.id) }
+                let records = (self.index.records + appended).sorted { $0.timestamp > $1.timestamp }
+                self.index = RecoveryHistoryIndex(records: records, unreadableCount: loaded.unreadableCount)
+                self.totalCount = loaded.totalCount
+                self.nextCursor = loaded.nextCursor
+                self.hasMore = loaded.hasMore
+            case .failure(let error):
+                self.loadOlderError = error.localizedDescription
             }
         }
     }
@@ -213,13 +282,26 @@ final class HistoryWorkspaceModel: ObservableObject {
         let summary = RecoveryHistorySummary(record: record, recoveryDirectoryURL: recoveryDirectoryURL)
         pendingRecordUpdates[record.id] = summary
         var records = index.records.filter { $0.id != record.id }
-        records.append(summary)
+        let wasLoaded = records.count != index.records.count
+        let matches = matches(summary)
+        let insertsAtFront = matches
+            && (wasLoaded || summary.timestamp >= (index.records.first?.timestamp ?? .distantPast))
+        if insertsAtFront {
+            records.append(summary)
+        }
         records.sort { $0.timestamp > $1.timestamp }
         index = RecoveryHistoryIndex(records: records, unreadableCount: index.unreadableCount)
+        if !wasLoaded && insertsAtFront {
+            totalCount += 1
+        }
         if selectedRecordID == record.id {
-            loadRecord(id: record.id)
+            if matches {
+                loadRecord(id: record.id)
+            } else {
+                reconcileSelection()
+            }
         } else if selectedRecordID == nil {
-            selectRecord(record.id)
+            reconcileSelection()
         }
     }
 
@@ -227,11 +309,22 @@ final class HistoryWorkspaceModel: ObservableObject {
         indexGeneration = UUID()
         recordGeneration = UUID()
         indexTask?.cancel()
+        olderTask?.cancel()
         recordTask?.cancel()
+        criteriaTask?.cancel()
         indexTask = nil
+        olderTask = nil
         recordTask = nil
+        criteriaTask = nil
         isLoadingIndex = false
         isLoadingRecord = false
+        isLoadingOlder = false
+    }
+
+    private func matches(_ summary: RecoveryHistorySummary) -> Bool {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return filter.includes(summary)
+            && (needle.isEmpty || summary.searchableText.contains(needle) || (summary.appName?.lowercased().contains(needle) ?? false))
     }
 }
 
@@ -296,7 +389,7 @@ struct HistoryWorkspaceView: View {
                 .controlSize(.regular)
                 .disabled(model.isLoadingIndex)
                 .help("重新读取本地语音索引")
-                Text("\(model.index.records.count) 条")
+                Text("\(model.totalCount) 条")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
                 Text("·").foregroundStyle(.tertiary)
@@ -316,12 +409,12 @@ struct HistoryWorkspaceView: View {
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
-                    TextField("搜索文字、应用或日期", text: $model.query)
+                    TextField("搜索文字、应用或日期", text: Binding(
+                        get: { model.query },
+                        set: { model.setQuery($0) }
+                    ))
                         .textFieldStyle(.plain)
                         .font(.system(size: 13.5))
-                        .onChange(of: model.query) { _ in
-                            model.reconcileSelection()
-                        }
                 }
                 .padding(.horizontal, 11)
                 .frame(height: 38)
@@ -335,8 +428,7 @@ struct HistoryWorkspaceView: View {
                 HStack(spacing: 3) {
                     ForEach(HistoryFilter.allCases) { filter in
                         Button {
-                            model.filter = filter
-                            model.reconcileSelection()
+                            model.setFilter(filter)
                         } label: {
                             Text(filter.title)
                                 .font(.system(size: 12.5, weight: model.filter == filter ? .semibold : .regular))
@@ -367,7 +459,7 @@ struct HistoryWorkspaceView: View {
                 ProgressView("正在读取语音记录…")
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.index.records.isEmpty {
+            } else if model.index.records.isEmpty && model.totalCount == 0 {
                 HistoryEmptyState(title: "还没有语音记录", symbol: "waveform", detail: "按 F5 完成一次录音后会出现在这里。")
             } else if model.filteredRecords.isEmpty {
                 HistoryEmptyState(title: "没有匹配的语音", symbol: "magnifyingglass", detail: "换一个关键词或筛选条件。")
@@ -401,9 +493,40 @@ struct HistoryWorkspaceView: View {
                 }
             }
 
+            if model.hasMore || model.isLoadingOlder || model.loadOlderError != nil {
+                VStack(spacing: 5) {
+                    Button {
+                        model.loadOlder()
+                    } label: {
+                        HStack(spacing: 7) {
+                            if model.isLoadingOlder {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "clock.arrow.circlepath")
+                            }
+                            Text(model.isLoadingOlder ? "正在读取更早记录…" : "加载更早记录")
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    .disabled(model.isLoadingOlder)
+
+                    if let error = model.loadOlderError {
+                        Text(error)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.red)
+                            .lineLimit(2)
+                    }
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+            }
+
             Divider()
             HStack(spacing: 6) {
-                Label("原声与阶段证据仅保存在本机", systemImage: "lock")
+                Label("已显示 \(model.index.records.count) 条 · 原声与阶段证据仅保存在本机", systemImage: "lock")
                 Spacer()
                 if model.index.unreadableCount > 0 {
                     Text("\(model.index.unreadableCount) 条不可读")
