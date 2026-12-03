@@ -808,8 +808,13 @@ final class AppCoordinator {
                         return .success(imported)
                     } catch { return .failure(error) }
                 },
-                onLoadHistoryIndex: { [recoveryReader] in
-                    try recoveryReader.loadHistoryIndex()
+                onLoadHistoryPage: { [recoveryReader] limit, cursor, filter, query in
+                    try recoveryReader.loadHistoryPage(
+                        limit: limit,
+                        after: cursor,
+                        filter: filter,
+                        query: query
+                    )
                 },
                 onLoadHistoryRecord: { [recoveryReader] id in
                     try recoveryReader.loadRecord(id: id)

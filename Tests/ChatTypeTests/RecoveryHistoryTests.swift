@@ -103,6 +103,26 @@ func recoveryHistoryPagesKeepTenRowsAndExposeNavigation() throws {
     #expect(second.records.count == 10 && second.hasNext && second.hasPrevious)
     #expect(last.records.count == 1 && !last.hasNext && last.hasPrevious)
     #expect(Set(first.records.map(\.id)).isDisjoint(with: second.records.map(\.id)))
+
+    let historyPage = try store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    #expect(historyPage.records.count == 10)
+    #expect(historyPage.totalCount == 21)
+    let stats = store.historyReadStatsSnapshot()
+    #expect(stats.summaryRecordsRead == 10)
+    #expect(stats.journalFilesRead == 10)
+
+    var cursor: RecoveryHistoryPageCursor?
+    var historyPageIDs: [UUID] = []
+    var historyPageCount = 0
+    repeat {
+        let page = try store.loadHistoryPage(limit: 10, after: cursor, filter: .all, query: "")
+        historyPageIDs.append(contentsOf: page.records.map(\.id))
+        cursor = page.nextCursor
+        historyPageCount += 1
+    } while cursor != nil
+    #expect(historyPageCount == 3)
+    #expect(historyPageIDs.count == 21)
+    #expect(Set(historyPageIDs).count == 21)
 }
 
 @Test
@@ -516,4 +536,101 @@ func legacyIndexOnlyRecordRemainsOpenableFromHistory() throws {
     let loaded = try #require(try store.loadRecord(id: id))
     #expect(loaded.asrText == "legacy asr")
     #expect(loaded.polishText == "legacy polish")
+}
+
+@Test
+func historyLargeSyntheticArchiveLoadsTenFirstAndPagesCompletely() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2_005, anomalyEvery: 2)
+    defer { fixture.remove() }
+
+    let first = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    #expect(first.records.count == 10)
+    #expect(first.totalCount == 2_005)
+    #expect(first.nextCursor != nil)
+    let stats = fixture.store.historyReadStatsSnapshot()
+    #expect(stats.summaryRecordsRead == 10)
+    #expect(stats.journalFilesRead == 10)
+    #expect(first.records.compactMap(\.asrText) == (1_995..<2_005).reversed().map { "synthetic transcript \($0)" })
+
+    let selected = try #require(first.records.dropFirst(3).first)
+    let detail = try #require(try fixture.store.loadRecord(id: selected.id))
+    #expect(detail.asrText == selected.asrText)
+
+    let second = try fixture.store.loadHistoryPage(
+        limit: 10,
+        after: first.nextCursor,
+        filter: .all,
+        query: ""
+    )
+    #expect(second.records.count == 10)
+    #expect(Set(first.records.map(\.id)).isDisjoint(with: second.records.map(\.id)))
+
+    var cursor = second.nextCursor
+    var ids = first.records.map(\.id) + second.records.map(\.id)
+    var pageCount = 2
+    while let current = cursor {
+        let page = try fixture.store.loadHistoryPage(limit: 10, after: current, filter: .all, query: "")
+        ids.append(contentsOf: page.records.map(\.id))
+        cursor = page.nextCursor
+        pageCount += 1
+    }
+    #expect(pageCount == 201)
+    #expect(ids.count == 2_005)
+    #expect(Set(ids).count == 2_005)
+
+    let anomalies = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .anomaly, query: "")
+    #expect(anomalies.records.count == 10)
+    #expect(anomalies.records.allSatisfy { $0.outcome == "error" })
+    #expect(anomalies.totalCount == 2_005)
+
+    let query = try #require(first.records.first?.asrText)
+    let search = try fixture.store.loadHistoryPage(
+        limit: 1,
+        after: nil,
+        filter: .all,
+        query: query
+    )
+    #expect(search.records.count == 1)
+    #expect(search.records.first?.asrText == query)
+}
+
+private struct SyntheticRecoveryHistoryFixture {
+    let root: URL
+    let store: RecoveryStore
+
+    init(count: Int, anomalyEvery: Int = 0) throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ChatTypeSyntheticHistory-\(UUID().uuidString)", isDirectory: true)
+        let recovery = root.appendingPathComponent("Recovery", isDirectory: true)
+        let recordsDirectory = recovery.appendingPathComponent("Records", isDirectory: true)
+        try FileManager.default.createDirectory(at: recordsDirectory, withIntermediateDirectories: true)
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        for index in 0..<count {
+            let id = UUID()
+            let timestamp = base.addingTimeInterval(TimeInterval(index))
+            let record = RecoveryRecord(
+                id: id,
+                timestamp: timestamp,
+                audioFileName: "\(id.uuidString).wav",
+                audioDurationMs: 1_000,
+                asrText: "synthetic transcript \(index)",
+                polishText: nil,
+                appName: "Synthetic",
+                appBundleIdentifier: "synthetic.history",
+                outcome: anomalyEvery > 0 && index.isMultiple(of: anomalyEvery) ? "error" : "pasted",
+                errorMessage: anomalyEvery > 0 && index.isMultiple(of: anomalyEvery) ? "synthetic anomaly" : nil
+            )
+            try encoder.encode(record).write(
+                to: recordsDirectory.appendingPathComponent("\(id.uuidString).json")
+            )
+        }
+        store = RecoveryStore(directoryURL: recovery)
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: root)
+    }
 }

@@ -139,7 +139,7 @@ The resizable native window opens maximized to the built-in display’s `visible
 
 The content column has a scrollable page above a persistent divider and save bar. Page padding is 28pt; cards use 18pt inner padding, 14pt corners and a low-contrast native border. The page header stacks a native caption breadcrumb, 28pt page title and 14pt secondary subtitle. Sidebar destinations are Account, Workflow, History and Settings. Account uses icon-led service rows with capability tags (实时预览, 识别, 润色) and explicit status capsules. Permissions live only in Settings, not Account. Green Doubao means installed, not a successful cloud probe; green Apple means the local analyzer reports available; green GLM/Qwen means a key is saved, not that a request has been verified.
 
-History is a full-height master-detail workspace rather than a scrolling settings page. The voice list scrolls independently; the detail pane stays on one screen. Long transcript columns scroll internally with hidden indicators so the page itself never grows. Other destinations recreate the ScrollView via `.id(selectedSection)` so the next page starts at the top.
+History is a full-height master-detail workspace rather than a scrolling settings page. The voice list scrolls independently; the detail pane stays on one screen. The first data request loads ten recent summaries; a “加载更早记录” action appends the next cursor page without reloading the current list. Search and filters query the complete lightweight index, while full records and audio remain on-demand. Long transcript columns scroll internally with hidden indicators so the page itself never grows. Other destinations recreate the ScrollView via `.id(selectedSection)` so the next page starts at the top.
 
 Information rows align labels and values horizontally with flexible trailing space. Service facts use a fixed label column (90pt); processing details use (64pt). Related text stacks remain close together; actions stay beside the facts they affect. The bottom bar keeps Open Config Folder at the leading edge and save status plus Save Settings at the trailing edge.
 
@@ -187,7 +187,7 @@ The 对齐 stage contains Custom phrases; 修正 contains Replacement. Each edit
 
 ### History workspace
 
-A 320pt voice list sits beside a flexible detail pane. Each voice appears once, with status, time, target, duration, a two-line preview and a six-segment stage rail. Selecting a voice loads its full record on demand; list search and filters use lightweight metadata.
+A 320pt voice list sits beside a flexible detail pane. Each voice appears once, with status, time, target, duration, a two-line preview and a six-segment stage rail. The initial page reads ten summaries; older records load in ten-summary cursor pages through “加载更早记录”. Selecting a voice loads its full record on demand; list search and filters use lightweight metadata across the complete archive.
 
 The detail pane is one fixed screen: the original waveform/player comes first, followed by status metadata and exactly two whole-flow actions, 重试原路线 and 按当前流程重跑. There is no top copy button, no stage-level rerun row and no processing-evidence block. Below the actions, six stage buttons are directly clickable and show their model/service caption plus a short explanation for the selected stage. The 校正 stage reports word-level changes as a count, unique-word count and sampled before/after pairs.
 
