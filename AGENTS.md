@@ -6,7 +6,7 @@
 - 项目组由**主管**负责 HOW、任务分配、依赖、发布与结果闭环，**专员**承办已授权成果并提交测试、变更及真实运行证据。
 - 目标与重要取舍由用户同 **ChatGPT 办公室**主管（Bot）／专员议定；本项目正式任务与跨组织公文通过 GitHub Issue／PR 流转，项目组内部在已授权范围使用 A2A。
 - 共用制度以 [Cabinet/TEAM.md](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md) 为正本，版本校验见[六、制度与跨端同步](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#六制度与跨端同步)和[12.4 制度与跨端同步](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#124-制度与跨端同步)。本仓 `AGENTS.md` 保留当前项目专业边界和执行方法。
-- 项目主管分派和专员直接接单按事项选用现有部门 Skill：工程事项先加载 `Development`；涉及实施时按其指引加载 `professional-engineering-baseline`；再按影响面选用平台 Skill。研究、内容和其他专业事项按实际需要选用相应 Skill。Skill 目录及项目采用边界见 [TEAM.md 项目组采用部门 Skill](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#项目组采用部门-skill)。
+- 项目主管分派和专员直接接单按事项从 [Cabinet 十部门入口速查](https://github.com/smart-shadow/Cabinet/blob/main/data/department-skill-catalog.md#十部门入口速查) 选用现有部门 Skill：工程事项先加载 `Development`；涉及实施时按其指引加载 `professional-engineering-baseline`；再按影响面选用平台 Skill。研究、内容和其他专业事项按实际需要选用相应 Skill。项目采用边界见 [TEAM.md 项目组采用部门 Skill](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#项目组采用部门-skill)。
 - 三个入口的准入、Issue／专员绑定、标题和闭环沿 [TEAM.md 直接交办准入与执行身份绑定](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#直接交办准入与执行身份绑定) 办理：GitHub Issue 入口、Codex 找主管入口、用户直接创建任务入口。本仓不另立重复政策；真实任务在原 Issue 或 PR 记录实际加载的 Skill、落实的检查和可复核结果。
 
 ## Repo Scope
