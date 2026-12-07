@@ -101,14 +101,11 @@ protocol PinnedPasteTarget: AnyObject {
     var value: String? { get }
     var processIdentifier: pid_t { get }
     var placeholderLabel: String? { get }
-    func canRestorePasteFocus(selection: NSRange) -> Bool
     func matchesOriginal(_ original: String) -> Bool
-    func requestPasteFocus(selection: NSRange)
     func hasPasteFocus(selection: NSRange) -> Bool
 }
 
 extension PinnedPasteTarget {
-    func canRestorePasteFocus(selection _: NSRange) -> Bool { false }
     func matchesOriginal(_ original: String) -> Bool {
         value == original
     }
@@ -118,28 +115,6 @@ enum PasteSelectionGuard {
     static func accepts(frozen: NSRange?, current: NSRange?, anchor: NSRange) -> Bool {
         if let current { return current == anchor }
         return frozen == nil
-    }
-}
-
-enum PasteFocusRestorePolicy {
-    static func permits(
-        frontmostProcessIdentifier: pid_t?,
-        ownerProcessIdentifier: pid_t,
-        targetRunning: Bool,
-        targetHidden: Bool,
-        targetMinimized: Bool,
-        targetWindowIsFocused: Bool,
-        targetControlIsFocused: Bool,
-        selectionUnchanged: Bool
-    ) -> Bool {
-        guard frontmostProcessIdentifier == ownerProcessIdentifier,
-              targetRunning,
-              !targetHidden,
-              !targetMinimized,
-              targetWindowIsFocused,
-              targetControlIsFocused,
-              selectionUnchanged else { return false }
-        return true
     }
 }
 
@@ -223,7 +198,7 @@ final class TextInjector: TextInjecting {
 
     func injectPinned(text: String, span: LiveTextSpan, target: any PinnedPasteTarget,
                       configuration: InjectionConfig) throws -> InjectionOutcome {
-        guard waitForPasteTarget(pinned: target, selection: span.selection),
+        guard target.hasPasteFocus(selection: span.selection),
               target.matchesOriginal(span.original) else {
             _ = try copyToClipboard(text: text)
             return .copiedToClipboard(reason: .originalTargetUnavailable)
@@ -404,20 +379,6 @@ final class TextInjector: TextInjecting {
             }
             usleep(Self.eventSpacingMicroseconds)
         }
-    }
-
-    private func waitForPasteTarget(pinned: any PinnedPasteTarget, selection: NSRange) -> Bool {
-        func ready() -> Bool { pinned.hasPasteFocus(selection: selection) }
-        if ready() { return true }
-        guard pinned.canRestorePasteFocus(selection: selection) else { return false }
-        pinned.requestPasteFocus(selection: selection)
-        let deadline = DispatchTime.now().uptimeNanoseconds + Self.targetUIResponseBudgetNanoseconds
-        while DispatchTime.now().uptimeNanoseconds < deadline {
-            if ready() { return true }
-            usleep(25_000)
-        }
-
-        return ready()
     }
 
     nonisolated static func isPasteTargetReady(

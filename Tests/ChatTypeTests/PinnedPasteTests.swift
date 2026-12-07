@@ -11,13 +11,9 @@ import Testing
     }
     let processIdentifier: pid_t = 12345
     var placeholderLabel: String?
-    var focus = false
-    var restoreAllowed = true
-    var requested: [NSRange] = []
+    var focus = true
     var checks = 0
     var onCheck: ((Int) -> Void)?
-    func canRestorePasteFocus(selection _: NSRange) -> Bool { restoreAllowed }
-    func requestPasteFocus(selection: NSRange) { requested.append(selection); focus = true }
     func hasPasteFocus(selection: NSRange) -> Bool { checks += 1; onCheck?(checks); return focus }
 }
 
@@ -47,13 +43,11 @@ import Testing
     var numberOfCharacters = 0
     let processIdentifier: pid_t = 23456
     var placeholderLabel: String?
-    var focus = false
+    var focus = true
     var value: String? { storedValue }
-    func canRestorePasteFocus(selection _: NSRange) -> Bool { true }
     func matchesOriginal(_ original: String) -> Bool {
         original.isEmpty && storedValue == nil && numberOfCharacters == 0
     }
-    func requestPasteFocus(selection: NSRange) { focus = true }
     func hasPasteFocus(selection: NSRange) -> Bool { focus }
 }
 
@@ -89,7 +83,7 @@ import Testing
     )
 }
 
-@Test @MainActor func webTargetRestoresOriginalPinAndUsesOneVerifiedNativePaste() async throws {
+@Test @MainActor func webTargetUsesOneVerifiedNativePasteAtCapturedSelection() async throws {
     let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
     let pin = PasteProbe(), target = WebInputProbe(pin)
     var posts: [PasteEventRoute] = []
@@ -100,7 +94,6 @@ import Testing
     input.begin(context: nil, enabled: true)
     #expect(try await input.finish("终稿", injector: injector) == .pasted)
     #expect(posts == [.application(pin.processIdentifier)] && target.writes == 0)
-    #expect(pin.requested == [NSRange(location: 3, length: 2)])
 }
 
 @Test @MainActor func emptyUnselectedTargetUsesOneVerifiedNativePaste() async throws {
@@ -238,6 +231,15 @@ import Testing
     ) == nil)
 }
 
+@Test func titleLikeTextWithoutPlaceholderValueIsNotAnEmptyAnchor() {
+    #expect(AXTextInsertionAnchor.span(
+        value: "同名真实草稿",
+        selection: nil,
+        placeholder: nil,
+        numberOfCharacters: 6
+    ) == nil)
+}
+
 @Test @MainActor func ambiguousNativePasteNeverPostsTwiceOrClaimsSuccess() throws {
     let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
     let pin = PasteProbe()
@@ -366,10 +368,10 @@ import Testing
     #expect(posts == 0 && pin.value == span.original)
 }
 
-@Test @MainActor func movedAwayTargetIsNotForciblyReactivated() throws {
+@Test @MainActor func unfocusedTargetStaysUnfocusedAndCopiesWithoutPosting() throws {
     let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
     let pin = PasteProbe()
-    pin.restoreAllowed = false
+    pin.focus = false
     let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
     var posts = 0
     let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in posts += 1 })
@@ -380,14 +382,14 @@ import Testing
         configuration: InjectionConfig()
     ) == .copiedToClipboard(reason: .originalTargetUnavailable))
     #expect(posts == 0)
-    #expect(pin.requested.isEmpty)
+    #expect(pin.focus == false)
     #expect(board.string(forType: .string) == "终稿")
 }
 
 @Test @MainActor func clipboardChangeBeforeEventPreventsPasteOfSomeoneElsesCopy() throws {
     let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
     let pin = PasteProbe()
-    pin.onCheck = { count in if count == 3 { board.clearContents(); board.setString("later user copy", forType: .string) } }
+    pin.onCheck = { count in if count == 2 { board.clearContents(); board.setString("later user copy", forType: .string) } }
     let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
     var posts = 0
     let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in posts += 1 })

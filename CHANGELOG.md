@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Capture empty native text targets only from a definite empty value or `AXPlaceholderValue` with zero characters, cross-check `AXNumberOfCharacters` when available, never use `AXTitle` as a placeholder, and fall back if a later readable selection differs from the frozen anchor. Route every captured text control through one verified native paste.
-- Require explicit editable state or writable `AXValue` before accepting standard text controls, restore focus only while the original window and control still hold focus, and never rewrite the user's focus or selection. The one-shot path now copies instead of sending an unobserved global Command-V when no target can be verified.
+- Require explicit editable state or writable `AXValue` before accepting standard text controls. Keep native paste observation-only: never activate or raise the original app/window, never rewrite focus or selection, and fall back whenever the original target is not already active. The one-shot path now copies instead of sending an unobserved global Command-V when no target can be verified.
 
 ## 0.7.3 (160)
 
