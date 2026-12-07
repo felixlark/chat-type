@@ -12,9 +12,11 @@ import Testing
     let processIdentifier: pid_t = 12345
     var placeholderLabel: String?
     var focus = false
+    var restoreAllowed = true
     var requested: [NSRange] = []
     var checks = 0
     var onCheck: ((Int) -> Void)?
+    func canRestorePasteFocus(selection _: NSRange) -> Bool { restoreAllowed }
     func requestPasteFocus(selection: NSRange) { requested.append(selection); focus = true }
     func hasPasteFocus(selection: NSRange) -> Bool { checks += 1; onCheck?(checks); return focus }
 }
@@ -47,6 +49,7 @@ import Testing
     var placeholderLabel: String?
     var focus = false
     var value: String? { storedValue }
+    func canRestorePasteFocus(selection _: NSRange) -> Bool { true }
     func matchesOriginal(_ original: String) -> Bool {
         original.isEmpty && storedValue == nil && numberOfCharacters == 0
     }
@@ -130,6 +133,21 @@ import Testing
     }
 }
 
+@Test func characterCountMustAgreeWithInferredEmptyValue() {
+    #expect(AXTextInsertionAnchor.span(
+        value: "",
+        selection: nil,
+        placeholder: nil,
+        numberOfCharacters: 3
+    ) == nil)
+    #expect(AXTextInsertionAnchor.span(
+        value: "\n",
+        selection: nil,
+        placeholder: nil,
+        numberOfCharacters: 4
+    ) == nil)
+}
+
 @Test func missingAXValueWithZeroCharactersCreatesEmptyAnchor() throws {
     let span = try #require(AXTextInsertionAnchor.span(
         value: nil,
@@ -183,10 +201,25 @@ import Testing
         value: "输入消息",
         selection: nil,
         placeholder: "输入消息",
-        numberOfCharacters: nil
+        numberOfCharacters: 0
     ))
     #expect(span.original == "输入消息")
     #expect(span.selection == NSRange(location: 0, length: 0))
+}
+
+@Test func placeholderWithoutZeroCharacterEvidenceIsNotAnEmptyAnchor() {
+    #expect(AXTextInsertionAnchor.span(
+        value: "输入消息",
+        selection: nil,
+        placeholder: "输入消息",
+        numberOfCharacters: nil
+    ) == nil)
+    #expect(AXTextInsertionAnchor.span(
+        value: "输入消息",
+        selection: nil,
+        placeholder: "输入消息",
+        numberOfCharacters: 4
+    ) == nil)
 }
 
 @Test func nonemptySelectionlessAXTargetIsRejectedAsUnanchored() {
@@ -326,10 +359,28 @@ import Testing
     #expect(posts == 0 && pin.value == span.original)
 }
 
+@Test @MainActor func movedAwayTargetIsNotForciblyReactivated() throws {
+    let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+    let pin = PasteProbe()
+    pin.restoreAllowed = false
+    let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
+    var posts = 0
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in posts += 1 })
+    #expect(try injector.injectPinned(
+        text: "终稿",
+        span: span,
+        target: pin,
+        configuration: InjectionConfig()
+    ) == .copiedToClipboard(reason: .originalTargetUnavailable))
+    #expect(posts == 0)
+    #expect(pin.requested.isEmpty)
+    #expect(board.string(forType: .string) == "终稿")
+}
+
 @Test @MainActor func clipboardChangeBeforeEventPreventsPasteOfSomeoneElsesCopy() throws {
     let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
     let pin = PasteProbe()
-    pin.onCheck = { count in if count == 2 { board.clearContents(); board.setString("later user copy", forType: .string) } }
+    pin.onCheck = { count in if count == 3 { board.clearContents(); board.setString("later user copy", forType: .string) } }
     let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
     var posts = 0
     let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in posts += 1 })

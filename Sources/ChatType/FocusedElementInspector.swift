@@ -14,13 +14,15 @@ struct AXTextInputCapabilities: Equatable {
     let isEditable: Bool?
     let valueIsSettable: Bool
     let selectionIsSettable: Bool
-    let selectionIsReadable: Bool
 
     var acceptsTextInsertion: Bool {
         guard enabled, !secure, isEditable != false else { return false }
-        if let role, Self.textRoles.contains(role) { return true }
-        if selectionIsSettable { return true }
-        return isEditable == true && (valueIsSettable || selectionIsReadable)
+        if let role, Self.textRoles.contains(role) {
+            // Read-only text views can expose a writable selection, so that
+            // alone is not evidence that text insertion is available.
+            return isEditable == true || valueIsSettable
+        }
+        return isEditable == true && (valueIsSettable || selectionIsSettable)
     }
 }
 
@@ -65,8 +67,7 @@ enum FocusedElementInspector {
             secure: (subroleValue as? String) == kAXSecureTextFieldSubrole as String,
             isEditable: editableValue as? Bool,
             valueIsSettable: isAttributeSettable(kAXValueAttribute, on: element),
-            selectionIsSettable: isAttributeSettable(kAXSelectedTextRangeAttribute, on: element),
-            selectionIsReadable: hasAttribute(kAXSelectedTextRangeAttribute, on: element)
+            selectionIsSettable: isAttributeSettable(kAXSelectedTextRangeAttribute, on: element)
         ).acceptsTextInsertion
     }
 
@@ -76,8 +77,7 @@ enum FocusedElementInspector {
         enabled: Bool = true,
         secure: Bool = false,
         isEditable: Bool? = nil,
-        selectionIsSettable: Bool = false,
-        selectionIsReadable: Bool = false
+        selectionIsSettable: Bool = false
     ) -> Bool {
         AXTextInputCapabilities(
             role: role,
@@ -85,8 +85,7 @@ enum FocusedElementInspector {
             secure: secure,
             isEditable: isEditable,
             valueIsSettable: valueIsSettable,
-            selectionIsSettable: selectionIsSettable,
-            selectionIsReadable: selectionIsReadable
+            selectionIsSettable: selectionIsSettable
         ).acceptsTextInsertion
     }
 
@@ -135,10 +134,5 @@ enum FocusedElementInspector {
             attribute as CFString,
             &settable
         ) == .success && settable.boolValue
-    }
-
-    private static func hasAttribute(_ attribute: String, on element: AXUIElement) -> Bool {
-        var value: CFTypeRef?
-        return AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success
     }
 }

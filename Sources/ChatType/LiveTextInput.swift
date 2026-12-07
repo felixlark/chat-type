@@ -48,11 +48,17 @@ enum AXTextInsertionAnchor {
             guard numberOfCharacters == 0 else { return nil }
             return LiveTextSpan(value: "", selection: NSRange(location: 0, length: 0))
         }
-        if value.isEmpty || value == "\n" || numberOfCharacters == 0 {
+        if value.isEmpty {
+            guard numberOfCharacters == nil || numberOfCharacters == 0 else { return nil }
+            return LiveTextSpan(value: value, selection: NSRange(location: 0, length: 0))
+        }
+        if value == "\n" {
+            guard numberOfCharacters == nil || numberOfCharacters == 1 else { return nil }
             return LiveTextSpan(value: value, selection: NSRange(location: 0, length: 0))
         }
         guard let placeholder, !placeholder.isEmpty,
-              value == placeholder || value == placeholder + "\n" else { return nil }
+              value == placeholder || value == placeholder + "\n",
+              numberOfCharacters == 0 else { return nil }
         return LiveTextSpan(value: value, selection: NSRange(location: 0, length: 0))
     }
 }
@@ -199,8 +205,7 @@ final class AXLiveTextTarget: LiveTextTarget, PinnedPasteTarget {
             secure: (axAttribute(element, kAXSubroleAttribute) as? String) == kAXSecureTextFieldSubrole as String,
             isEditable: axAttribute(element, "AXIsEditable") as? Bool,
             valueIsSettable: axAttributeIsSettable(element, kAXValueAttribute),
-            selectionIsSettable: axAttributeIsSettable(element, kAXSelectedTextRangeAttribute),
-            selectionIsReadable: axAttribute(element, kAXSelectedTextRangeAttribute) != nil
+            selectionIsSettable: axAttributeIsSettable(element, kAXSelectedTextRangeAttribute)
         )
         guard capabilities.acceptsTextInsertion else { return nil }
         return AXLiveTextTarget(element, window: InputWindowAnchor.capture(context), pid: context.processIdentifier)
@@ -217,7 +222,9 @@ final class AXLiveTextTarget: LiveTextTarget, PinnedPasteTarget {
     }
     var nativePasteTarget: (any PinnedPasteTarget)? { self }
     var placeholderLabel: String? {
-        (axAttribute(element, kAXPlaceholderValueAttribute) as? String) ?? (axAttribute(element, kAXTitleAttribute) as? String)
+        // AXTitle can be a real controller/document title, so it must never be
+        // interpreted as an empty-field placeholder.
+        axAttribute(element, kAXPlaceholderValueAttribute) as? String
     }
     func matchesOriginal(_ original: String) -> Bool {
         if let current = value { return current == original }
@@ -230,7 +237,7 @@ final class AXLiveTextTarget: LiveTextTarget, PinnedPasteTarget {
         guard AXValueGetValue(raw as! AXValue, .cfRange, &range) else { return nil }
         return NSRange(location: range.location, length: range.length)
     }
-    func requestPasteFocus(selection: NSRange) {
+    func requestPasteFocus(selection _: NSRange) {
         guard let window else { return }
         let app = AXUIElementCreateApplication(processIdentifier)
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != processIdentifier {
@@ -239,22 +246,39 @@ final class AXLiveTextTarget: LiveTextTarget, PinnedPasteTarget {
         if axElement(app, kAXFocusedWindowAttribute).map({ CFEqual($0, window.window) }) != true {
             AXUIElementPerformAction(window.window, kAXRaiseAction as CFString)
         }
-        if axElement(app, kAXFocusedUIElementAttribute).map({ CFEqual($0, element) }) != true {
-            AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        }
-        if selected != nil, currentSelection != selection {
-            var range = CFRange(location: selection.location, length: selection.length)
-            if let raw = AXValueCreate(.cfRange, &range) { AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, raw) }
-        }
+        // Activating the app may restore its key responder. Never rewrite the
+        // focused control or selection: the user may have moved them already.
     }
     func hasPasteFocus(selection: NSRange) -> Bool {
         // Some editable controls do not expose AXSelectedTextRange until after
         // insertion. Element and window identity remain mandatory; the value
         // check in injectPinned separately guards the captured content.
-        guard window?.visible == true, selected == nil || currentSelection == selection,
+        guard window?.visible == true,
+              PasteSelectionGuard.accepts(frozen: selected, current: currentSelection, anchor: selection),
               let focused = axElement(AXUIElementCreateApplication(processIdentifier), kAXFocusedUIElementAttribute),
               (axAttribute(element, kAXEnabledAttribute) as? Bool) != false else { return false }
         return CFEqual(focused, element)
+    }
+    func canRestorePasteFocus(selection: NSRange) -> Bool {
+        guard let window,
+              let runningApp = NSRunningApplication(processIdentifier: processIdentifier),
+              let focusedWindow = axElement(AXUIElementCreateApplication(processIdentifier), kAXFocusedWindowAttribute),
+              let focusedElement = axElement(AXUIElementCreateApplication(processIdentifier), kAXFocusedUIElementAttribute)
+        else { return false }
+        return PasteFocusRestorePolicy.permits(
+            frontmostProcessIdentifier: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            ownerProcessIdentifier: ProcessInfo.processInfo.processIdentifier,
+            targetRunning: !runningApp.isTerminated,
+            targetHidden: runningApp.isHidden,
+            targetMinimized: (axAttribute(window.window, kAXMinimizedAttribute) as? Bool) == true,
+            targetWindowIsFocused: CFEqual(focusedWindow, window.window),
+            targetControlIsFocused: CFEqual(focusedElement, element),
+            selectionUnchanged: PasteSelectionGuard.accepts(
+                frozen: selected,
+                current: currentSelection,
+                anchor: selection
+            )
+        )
     }
     func write(_ value: String, caret: Int) -> LiveTextWriteResult {
         var settable = DarwinBoolean(false)

@@ -101,14 +101,45 @@ protocol PinnedPasteTarget: AnyObject {
     var value: String? { get }
     var processIdentifier: pid_t { get }
     var placeholderLabel: String? { get }
+    func canRestorePasteFocus(selection: NSRange) -> Bool
     func matchesOriginal(_ original: String) -> Bool
     func requestPasteFocus(selection: NSRange)
     func hasPasteFocus(selection: NSRange) -> Bool
 }
 
 extension PinnedPasteTarget {
+    func canRestorePasteFocus(selection _: NSRange) -> Bool { false }
     func matchesOriginal(_ original: String) -> Bool {
         value == original
+    }
+}
+
+enum PasteSelectionGuard {
+    static func accepts(frozen: NSRange?, current: NSRange?, anchor: NSRange) -> Bool {
+        if let current { return current == anchor }
+        return frozen == nil
+    }
+}
+
+enum PasteFocusRestorePolicy {
+    static func permits(
+        frontmostProcessIdentifier: pid_t?,
+        ownerProcessIdentifier: pid_t,
+        targetRunning: Bool,
+        targetHidden: Bool,
+        targetMinimized: Bool,
+        targetWindowIsFocused: Bool,
+        targetControlIsFocused: Bool,
+        selectionUnchanged: Bool
+    ) -> Bool {
+        guard frontmostProcessIdentifier == ownerProcessIdentifier,
+              targetRunning,
+              !targetHidden,
+              !targetMinimized,
+              targetWindowIsFocused,
+              targetControlIsFocused,
+              selectionUnchanged else { return false }
+        return true
     }
 }
 
@@ -192,8 +223,7 @@ final class TextInjector: TextInjecting {
 
     func injectPinned(text: String, span: LiveTextSpan, target: any PinnedPasteTarget,
                       configuration: InjectionConfig) throws -> InjectionOutcome {
-        target.requestPasteFocus(selection: span.selection)
-        guard waitForPasteTarget(launchAppContext: nil, pinned: target, selection: span.selection),
+        guard waitForPasteTarget(pinned: target, selection: span.selection),
               target.matchesOriginal(span.original) else {
             _ = try copyToClipboard(text: text)
             return .copiedToClipboard(reason: .originalTargetUnavailable)
@@ -376,28 +406,18 @@ final class TextInjector: TextInjecting {
         }
     }
 
-    private func waitForPasteTarget(launchAppContext: LaunchAppContext?, pinned: (any PinnedPasteTarget)? = nil,
-                                    selection: NSRange = NSRange(location: 0, length: 0)) -> Bool {
-        func ready() -> Bool { pinned?.hasPasteFocus(selection: selection) ?? isPasteTargetReady(launchAppContext: launchAppContext) }
+    private func waitForPasteTarget(pinned: any PinnedPasteTarget, selection: NSRange) -> Bool {
+        func ready() -> Bool { pinned.hasPasteFocus(selection: selection) }
+        if ready() { return true }
+        guard pinned.canRestorePasteFocus(selection: selection) else { return false }
+        pinned.requestPasteFocus(selection: selection)
         let deadline = DispatchTime.now().uptimeNanoseconds + Self.targetUIResponseBudgetNanoseconds
         while DispatchTime.now().uptimeNanoseconds < deadline {
-            if ready() {
-                return true
-            }
-            if let pinned { pinned.requestPasteFocus(selection: selection) }
-            else { restoreLaunchAppIfNeeded(launchAppContext) }
+            if ready() { return true }
             usleep(25_000)
         }
 
         return ready()
-    }
-
-    private func isPasteTargetReady(launchAppContext: LaunchAppContext?) -> Bool {
-        Self.isPasteTargetReady(
-            launchAppProcessIdentifier: launchAppContext?.processIdentifier,
-            frontmostProcessIdentifier: NSWorkspace.shared.frontmostApplication?.processIdentifier,
-            hasEditableTextFocus: FocusedElementInspector.hasEditableTextFocus()
-        )
     }
 
     nonisolated static func isPasteTargetReady(
@@ -408,24 +428,6 @@ final class TextInjector: TextInjecting {
         guard hasEditableTextFocus else { return false }
         guard let launchAppProcessIdentifier else { return true }
         return frontmostProcessIdentifier == launchAppProcessIdentifier
-    }
-
-    private func restoreLaunchAppIfNeeded(_ launchAppContext: LaunchAppContext?) {
-        guard
-            let launchAppContext,
-            let currentFrontmostApp = NSWorkspace.shared.frontmostApplication,
-            currentFrontmostApp.processIdentifier != launchAppContext.processIdentifier,
-            let app = NSRunningApplication(processIdentifier: launchAppContext.processIdentifier)
-        else {
-            return
-        }
-
-        let bundleIdentifier = launchAppContext.bundleIdentifier ?? "unknown"
-        logger.info(
-            "Reactivating launch app before paste: pid=\(launchAppContext.processIdentifier, privacy: .public) bundleID=\(bundleIdentifier, privacy: .public)"
-        )
-        app.activate(options: [.activateIgnoringOtherApps])
-        usleep(120_000)
     }
 
 }

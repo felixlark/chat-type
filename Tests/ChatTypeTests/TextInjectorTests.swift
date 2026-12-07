@@ -214,17 +214,28 @@ func pasteReadinessRejectsLaunchAppWithoutActualEditor() {
 @Test(arguments: ["AXWebArea", "AXStaticText", "AXGroup"])
 func genericAccessibilityRolesDoNotEstablishEditableFocusWithoutEditableCapability(role: String) {
     #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: false))
+    #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: true))
     #expect(!FocusedElementInspector.isEditableTextFocus(
         role: role,
-        valueIsSettable: true,
-        selectionIsReadable: true
+        valueIsSettable: false,
+        selectionIsSettable: true
     ))
 }
 
 @Test(arguments: ["AXTextField", "AXTextArea", "AXComboBox"])
-func standardTextRolesUseNativePasteWithoutRequiringWritableAXValue(role: String) {
+func standardTextRolesRequireWriteCapabilityBeforeNativePaste(role: String) {
     #expect(FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: true))
-    #expect(FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: false))
+    #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: false))
+    #expect(FocusedElementInspector.isEditableTextFocus(
+        role: role,
+        valueIsSettable: false,
+        isEditable: true
+    ))
+    #expect(!FocusedElementInspector.isEditableTextFocus(
+        role: role,
+        valueIsSettable: false,
+        selectionIsSettable: true
+    ))
     #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: true, enabled: false))
     #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: true, secure: true))
     #expect(!FocusedElementInspector.isEditableTextFocus(
@@ -244,12 +255,100 @@ func editableCapabilityEstablishesFocusOutsideKnownTextRoles() {
     ))
     #expect(!FocusedElementInspector.isEditableTextFocus(
         role: "AXGroup",
+        valueIsSettable: false,
+        selectionIsSettable: true
+    ))
+    #expect(!FocusedElementInspector.isEditableTextFocus(
+        role: "AXGroup",
         valueIsSettable: true
     ))
     #expect(FocusedElementInspector.isEditableTextFocus(
         role: "AXGroup",
-        valueIsSettable: false,
-        selectionIsSettable: true
+        valueIsSettable: true,
+        isEditable: true
+    ))
+}
+
+@Test
+func pasteSelectionGuardRejectsNewReadableSelectionOutsideFrozenAnchor() {
+    let anchor = NSRange(location: 0, length: 0)
+    #expect(PasteSelectionGuard.accepts(frozen: nil, current: nil, anchor: anchor))
+    #expect(PasteSelectionGuard.accepts(frozen: nil, current: anchor, anchor: anchor))
+    #expect(PasteSelectionGuard.accepts(frozen: anchor, current: anchor, anchor: anchor))
+    #expect(!PasteSelectionGuard.accepts(
+        frozen: nil,
+        current: NSRange(location: 2, length: 0),
+        anchor: anchor
+    ))
+    #expect(!PasteSelectionGuard.accepts(
+        frozen: NSRange(location: 0, length: 2),
+        current: nil,
+        anchor: NSRange(location: 0, length: 2)
+    ))
+}
+
+@Test
+func focusRestoreRequiresOriginalWindowControlAndSelectionToRemain() {
+    let owner: pid_t = 100
+    #expect(PasteFocusRestorePolicy.permits(
+        frontmostProcessIdentifier: owner,
+        ownerProcessIdentifier: owner,
+        targetRunning: true,
+        targetHidden: false,
+        targetMinimized: false,
+        targetWindowIsFocused: true,
+        targetControlIsFocused: true,
+        selectionUnchanged: true
+    ))
+    #expect(!PasteFocusRestorePolicy.permits(
+        frontmostProcessIdentifier: 200,
+        ownerProcessIdentifier: owner,
+        targetRunning: true,
+        targetHidden: false,
+        targetMinimized: false,
+        targetWindowIsFocused: true,
+        targetControlIsFocused: true,
+        selectionUnchanged: true
+    ))
+    #expect(!PasteFocusRestorePolicy.permits(
+        frontmostProcessIdentifier: owner,
+        ownerProcessIdentifier: owner,
+        targetRunning: true,
+        targetHidden: false,
+        targetMinimized: true,
+        targetWindowIsFocused: true,
+        targetControlIsFocused: true,
+        selectionUnchanged: true
+    ))
+    #expect(!PasteFocusRestorePolicy.permits(
+        frontmostProcessIdentifier: owner,
+        ownerProcessIdentifier: owner,
+        targetRunning: true,
+        targetHidden: false,
+        targetMinimized: false,
+        targetWindowIsFocused: false,
+        targetControlIsFocused: true,
+        selectionUnchanged: true
+    ))
+    #expect(!PasteFocusRestorePolicy.permits(
+        frontmostProcessIdentifier: owner,
+        ownerProcessIdentifier: owner,
+        targetRunning: true,
+        targetHidden: false,
+        targetMinimized: false,
+        targetWindowIsFocused: true,
+        targetControlIsFocused: false,
+        selectionUnchanged: true
+    ))
+    #expect(!PasteFocusRestorePolicy.permits(
+        frontmostProcessIdentifier: owner,
+        ownerProcessIdentifier: owner,
+        targetRunning: true,
+        targetHidden: false,
+        targetMinimized: false,
+        targetWindowIsFocused: true,
+        targetControlIsFocused: true,
+        selectionUnchanged: false
     ))
 }
 
