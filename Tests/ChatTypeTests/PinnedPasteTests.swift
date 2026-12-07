@@ -178,10 +178,15 @@ import Testing
     #expect(posts == 1)
 }
 
-@Test @MainActor func liveInputUsesPinnedPathWhenInitialValueIsUnreadable() async throws {
+@Test @MainActor func liveInputUsesPinnedBranchFromZeroCharacterAnchorWhenAXValueIsUnreadable() async throws {
     let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
     let pin = InitiallyUnreadableEmptyPasteProbe()
     let target = InitiallyUnreadableEmptyInputProbe(pin)
+    #expect(pin.value == nil)
+    #expect(pin.numberOfCharacters == 0)
+    let initialSpan = try #require(target.initialSpan)
+    #expect(initialSpan.original.isEmpty)
+    #expect(initialSpan.selection == NSRange(location: 0, length: 0))
     var posts = 0
     let injector = makeTestInjector(pasteboard: board, sendPaste: { route in
         posts += 1
@@ -193,6 +198,8 @@ import Testing
     input.begin(context: nil, enabled: true)
     #expect(try await input.finish("终稿", injector: injector) == .pasted)
     #expect(posts == 1)
+    #expect(pin.value == "终稿")
+    #expect(pin.focus)
     #expect(target.writes == 0)
 }
 
