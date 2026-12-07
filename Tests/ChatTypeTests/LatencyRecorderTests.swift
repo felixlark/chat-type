@@ -78,10 +78,68 @@ func latencyRecorderAppendsJsonlSamples() throws {
     #expect(result.polishCalls[0].httpAttempts[1].cachedInputTokens == 0)
     #expect(result.polishCalls[1].httpAttempts[0].headersMs == nil)
     #expect(result.polishCalls[1].httpAttempts[0].outputTokens == nil)
+    #expect(result.polishUsage.httpAttempts == 3)
+    #expect(result.polishUsage.successfulHTTPAttempts == 1)
+    #expect(result.polishUsage.failedHTTPAttempts == 2)
+    #expect(result.polishUsage.httpTransportRetries == 1)
+    #expect(result.polishUsage.attemptsWithUsage == 1)
+    #expect(result.polishUsage.attemptsWithPartialUsage == 0)
+    #expect(result.polishUsage.attemptsMissingUsage == 2)
+    #expect(result.polishUsage.usageComplete == false)
+    #expect(result.polishUsage.inputTokens == 50)
+    #expect(result.polishUsage.outputTokens == 0)
     #expect(result.pipelineReadyMs != nil)
     let json = try JSONEncoder().encode(result)
     #expect(!String(decoding: json, as: UTF8.self).contains("synthetic"))
     #expect(try JSONDecoder().decode(ProcessingTimingSnapshot.self, from: json) == result)
+}
+
+@Test func processingTimingSumsRealUsageAcrossAllAttemptsAndMarksMissingReports() throws {
+    let trace = ProcessingTiming()
+    let first = trace.beginPolishCall()
+    for usage in [
+        ["input_tokens": 120, "output_tokens": 30, "input_tokens_details": ["cached_tokens": 40], "output_tokens_details": ["reasoning_tokens": 5]],
+        ["input_tokens": 130, "output_tokens": 20, "input_tokens_details": ["cached_tokens": 50], "output_tokens_details": ["reasoning_tokens": 7]]
+    ] {
+        let attempt = trace.beginHTTP(call: first)
+        trace.completed(call: first, attempt: attempt, usage: usage)
+        trace.finished(call: first, attempt: attempt, status: 200, outcome: "response")
+    }
+    let second = trace.beginPolishCall()
+    let missing = trace.beginHTTP(call: second)
+    trace.finished(call: second, attempt: missing, status: nil, outcome: "error")
+    let third = trace.beginPolishCall()
+    let partial = trace.beginHTTP(call: third)
+    trace.completed(call: third, attempt: partial,
+        usage: ["input_tokens": 80, "output_tokens_details": ["reasoning_tokens": 3]])
+    trace.finished(call: third, attempt: partial, status: 200, outcome: "response")
+
+    let result = trace.snapshot()
+    #expect(result.polishUsage.inputTokens == 330)
+    #expect(result.polishUsage.outputTokens == 50)
+    #expect(result.polishUsage.cachedInputTokens == 90)
+    #expect(result.polishUsage.reasoningTokens == 15)
+    #expect(result.polishUsage.httpAttempts == 4)
+    #expect(result.polishUsage.successfulHTTPAttempts == 3)
+    #expect(result.polishUsage.failedHTTPAttempts == 1)
+    #expect(result.polishUsage.httpTransportRetries == 1)
+    #expect(result.polishUsage.attemptsWithUsage == 3)
+    #expect(result.polishUsage.attemptsWithPartialUsage == 1)
+    #expect(result.polishUsage.attemptsMissingUsage == 1)
+    #expect(result.polishUsage.usageComplete == false)
+    #expect(result.polishUsage.outputTokens < 60)
+
+    let json = try JSONEncoder().encode(result)
+    #expect(try JSONDecoder().decode(ProcessingTimingSnapshot.self, from: json) == result)
+
+    let legacyData = try JSONSerialization.data(withJSONObject: [
+        "traceID": result.traceID,
+        "stagesMs": result.stagesMs,
+        "polishCalls": try JSONSerialization.jsonObject(with: JSONEncoder().encode(result.polishCalls)),
+        "pipelineReadyMs": NSNull()
+    ])
+    let legacy = try JSONDecoder().decode(ProcessingTimingSnapshot.self, from: legacyData)
+    #expect(legacy.polishUsage == result.polishUsage)
 }
 
 @Test func processingTimingObservesByteStreamWithoutContentType() {
