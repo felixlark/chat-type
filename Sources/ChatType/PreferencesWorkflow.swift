@@ -180,11 +180,25 @@ extension PreferencesView {
                         .foregroundStyle(.secondary)
                 }
                 if config.transcription.textPolish.provider == .chatGPTAuth {
-                    HStack {
+                    HStack(alignment: .center) {
                         Text("文本模型").frame(width: 90, alignment: .leading)
-                        TextField("模型 ID", text: $draft.config.transcription.textPolish.chatGPTResponseModel)
-                            .accessibilityIdentifier("polish-model")
+                        Picker("文本模型", selection: $draft.config.transcription.textPolish.chatGPTResponseModel) {
+                            ForEach(ChatGPTAuthPolishModelCatalog.choices(
+                                appliedModel: draft.appliedChatGPTAuthPolishModel,
+                                currentModel: draft.config.transcription.textPolish.chatGPTResponseModel
+                            ), id: \.self) { model in
+                                Text(model).tag(model)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("polish-model")
                     }
+                    Text("列表按本仓沿当前 ChatGPT Auth 路由的历史实测记录提供；当前账户是否仍接受某型号以实际发送结果为准。已应用但不在列表中的型号会保留；切换后保存生效。")
+                        .font(SettingsTypography.detail)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text("仅润色阶段使用这个模型。ChatType 通过 chatgpt.com 的账户后端和现有 ChatGPT 登录发送文本，不调用 OpenAI Platform API，也不使用按量 API Key。实际额度与频率限制由 ChatGPT 账户决定；界面中的 token 数为本地估算，不是账单。")
                         .font(SettingsTypography.detail).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -200,4 +214,18 @@ extension PreferencesView {
         }
     }
 
+}
+
+enum ChatGPTAuthPolishModelCatalog {
+    static let backendVerifiedModelIDs = ["gpt-5.6-terra", "gpt-6.1-terra", "gpt-6-luna"]
+
+    static func choices(appliedModel: String, currentModel: String) -> [String] {
+        var choices = backendVerifiedModelIDs
+        for model in [appliedModel, currentModel] {
+            guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !choices.contains(model) else { continue }
+            choices.append(model)
+        }
+        return choices
+    }
 }
