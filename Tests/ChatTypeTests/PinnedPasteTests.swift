@@ -53,6 +53,17 @@ import Testing
     func hasPasteFocus(selection: NSRange) -> Bool { focus }
 }
 
+@MainActor private final class InitiallyUnreadableEmptyInputProbe: LiveTextTarget {
+    let pin: InitiallyUnreadableEmptyPasteProbe
+    var writes = 0
+    init(_ pin: InitiallyUnreadableEmptyPasteProbe) { self.pin = pin }
+    var value: String? { pin.value }
+    var selection: NSRange? { nil }
+    var initialSpan: LiveTextSpan? { LiveTextSpan(value: "", selection: NSRange(location: 0, length: 0)) }
+    var nativePasteTarget: (any PinnedPasteTarget)? { pin }
+    func write(_ value: String, caret: Int) -> LiveTextWriteResult { writes += 1; return .rejected }
+}
+
 @MainActor private func makeTestInjector(
     pasteboard: NSPasteboard,
     sendPaste: @escaping @MainActor (PasteEventRoute) throws -> Void,
@@ -139,6 +150,23 @@ import Testing
         configuration: InjectionConfig()
     ) == .pasted)
     #expect(posts == 1)
+}
+
+@Test @MainActor func liveInputUsesPinnedPathWhenInitialValueIsUnreadable() async throws {
+    let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+    let pin = InitiallyUnreadableEmptyPasteProbe()
+    let target = InitiallyUnreadableEmptyInputProbe(pin)
+    var posts = 0
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { route in
+        posts += 1
+        #expect(route == .application(pin.processIdentifier))
+        pin.storedValue = "终稿"
+    })
+    let input = LiveTextInput(capture: { _ in target })
+    input.begin(context: nil, enabled: true)
+    #expect(try await input.finish("终稿", injector: injector) == .pasted)
+    #expect(posts == 1)
+    #expect(target.writes == 0)
 }
 
 @Test func placeholderOnlySelectionlessAXTargetCreatesCaretAnchor() throws {

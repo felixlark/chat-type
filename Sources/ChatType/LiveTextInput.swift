@@ -118,11 +118,13 @@ final class LiveTextInput: LiveTextInputControlling {
                 guard generation == current else { throw CancellationError() }
                 if applied { reset(); return .pasted }
             }
-        } else if let target, let span, let value = target.value,
-                  let final = span.replacing(with: text, current: value) {
+        } else if let target, let span {
             if let pinned = target.nativePasteTarget {
                 let outcome = try injector.injectPinned(text: text, span: span, target: pinned, configuration: configuration)
                 reset(); return outcome
+            }
+            guard let value = target.value, let final = span.replacing(with: text, current: value) else {
+                return try fallBackToClipboard(text, injector: injector, generation: current)
             }
             if final == value { reset(); return .pasted }
             switch target.write(final, caret: span.selection.location + text.utf16.count) {
@@ -132,12 +134,7 @@ final class LiveTextInput: LiveTextInputControlling {
                 reset(); return .pasted
             }
         }
-        try Task.checkCancellation()
-        guard generation == current else { throw CancellationError() }
-        let result = try injector.copyToClipboard(text: text)
-        reset()
-        if case .copiedToClipboard = result { return .copiedToClipboard(reason: .originalTargetUnavailable) }
-        return result
+        return try fallBackToClipboard(text, injector: injector, generation: current)
     }
 
     func suspend() { editor?.cancelPending() }
@@ -145,6 +142,19 @@ final class LiveTextInput: LiveTextInputControlling {
         generation += 1
         editor?.close()
         target = nil; span = nil; editor = nil; editorReady = false; hasSession = false
+    }
+
+    private func fallBackToClipboard(
+        _ text: String,
+        injector: any TextInjecting,
+        generation: Int
+    ) throws -> InjectionOutcome? {
+        try Task.checkCancellation()
+        guard self.generation == generation else { throw CancellationError() }
+        let result = try injector.copyToClipboard(text: text)
+        reset()
+        if case .copiedToClipboard = result { return .copiedToClipboard(reason: .originalTargetUnavailable) }
+        return result
     }
 }
 
