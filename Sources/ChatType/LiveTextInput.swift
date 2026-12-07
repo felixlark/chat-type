@@ -22,10 +22,40 @@ enum LiveTextWriteResult { case rejected, applied(observedValue: String?) }
 protocol LiveTextTarget: AnyObject {
     var value: String? { get }
     var selection: NSRange? { get }
+    var initialSpan: LiveTextSpan? { get }
     var nativePasteTarget: (any PinnedPasteTarget)? { get }
     func write(_ value: String, caret: Int) -> LiveTextWriteResult
 }
-extension LiveTextTarget { var nativePasteTarget: (any PinnedPasteTarget)? { nil } }
+extension LiveTextTarget {
+    var initialSpan: LiveTextSpan? {
+        guard let value, let selection else { return nil }
+        return LiveTextSpan(value: value, selection: selection)
+    }
+    var nativePasteTarget: (any PinnedPasteTarget)? { nil }
+}
+
+enum AXTextInsertionAnchor {
+    static func span(
+        value: String?,
+        selection: NSRange?,
+        placeholder: String?,
+        numberOfCharacters: Int?
+    ) -> LiveTextSpan? {
+        if let value, let selection {
+            return LiveTextSpan(value: value, selection: selection)
+        }
+        guard let value else {
+            guard numberOfCharacters == 0 else { return nil }
+            return LiveTextSpan(value: "", selection: NSRange(location: 0, length: 0))
+        }
+        if value.isEmpty || value == "\n" || numberOfCharacters == 0 {
+            return LiveTextSpan(value: value, selection: NSRange(location: 0, length: 0))
+        }
+        guard let placeholder, !placeholder.isEmpty,
+              value == placeholder || value == placeholder + "\n" else { return nil }
+        return LiveTextSpan(value: value, selection: NSRange(location: 0, length: 0))
+    }
+}
 
 @MainActor
 protocol LiveTextInputControlling: AnyObject {
@@ -68,7 +98,7 @@ final class LiveTextInput: LiveTextInputControlling {
         editor = editorFactory(context)
         if editor != nil { return }
         target = capture(context)
-        if let value = target?.value, let selection = target?.selection { span = LiveTextSpan(value: value, selection: selection) }
+        span = target?.initialSpan
     }
 
     func prepare() async {
@@ -142,17 +172,8 @@ final class AXLiveTextTarget: LiveTextTarget, PinnedPasteTarget {
     let window: InputWindowAnchor?
     let selected: NSRange?
     let processIdentifier: pid_t
-    private let isWebEditable: Bool
     init(_ element: AXUIElement, window: InputWindowAnchor?, pid: pid_t) {
         self.element = element; self.window = window; self.processIdentifier = pid
-        var ancestor: AXUIElement? = element
-        var seen: [AXUIElement] = []
-        var web = false
-        while let node = ancestor, !seen.contains(where: { CFEqual($0, node) }) {
-            if axAttribute(node, kAXRoleAttribute) as? String == "AXWebArea" { web = true; break }
-            seen.append(node); ancestor = axElement(node, kAXParentAttribute)
-        }
-        isWebEditable = web
         if let raw = axAttribute(element, kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() {
             var r = CFRange()
             selected = AXValueGetValue(raw as! AXValue, .cfRange, &r) ? NSRange(location: r.location, length: r.length) : nil
@@ -160,17 +181,38 @@ final class AXLiveTextTarget: LiveTextTarget, PinnedPasteTarget {
     }
     static func capture(_ context: LaunchAppContext?) -> AXLiveTextTarget? {
         guard let context, AXIsProcessTrusted(),
-              let element = axElement(AXUIElementCreateApplication(context.processIdentifier), kAXFocusedUIElementAttribute),
-              [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(axAttribute(element, kAXRoleAttribute) as? String ?? ""),
-              axAttribute(element, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole as String,
-              (axAttribute(element, kAXEnabledAttribute) as? Bool) != false else { return nil }
+              let element = axElement(AXUIElementCreateApplication(context.processIdentifier), kAXFocusedUIElementAttribute)
+        else { return nil }
+        let capabilities = AXTextInputCapabilities(
+            role: axAttribute(element, kAXRoleAttribute) as? String,
+            enabled: (axAttribute(element, kAXEnabledAttribute) as? Bool) ?? true,
+            secure: (axAttribute(element, kAXSubroleAttribute) as? String) == kAXSecureTextFieldSubrole as String,
+            isEditable: axAttribute(element, "AXIsEditable") as? Bool,
+            valueIsSettable: axAttributeIsSettable(element, kAXValueAttribute),
+            selectionIsSettable: axAttributeIsSettable(element, kAXSelectedTextRangeAttribute),
+            selectionIsReadable: axAttribute(element, kAXSelectedTextRangeAttribute) != nil
+        )
+        guard capabilities.acceptsTextInsertion else { return nil }
         return AXLiveTextTarget(element, window: InputWindowAnchor.capture(context), pid: context.processIdentifier)
     }
     var value: String? { axAttribute(element, kAXValueAttribute) as? String }
     var selection: NSRange? { selected }
-    var nativePasteTarget: (any PinnedPasteTarget)? { isWebEditable ? self : nil }
+    var initialSpan: LiveTextSpan? {
+        AXTextInsertionAnchor.span(
+            value: value,
+            selection: selected,
+            placeholder: placeholderLabel,
+            numberOfCharacters: (axAttribute(element, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue
+        )
+    }
+    var nativePasteTarget: (any PinnedPasteTarget)? { self }
     var placeholderLabel: String? {
         (axAttribute(element, kAXPlaceholderValueAttribute) as? String) ?? (axAttribute(element, kAXTitleAttribute) as? String)
+    }
+    func matchesOriginal(_ original: String) -> Bool {
+        if let current = value { return current == original }
+        guard original.isEmpty else { return false }
+        return (axAttribute(element, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue == 0
     }
     private var currentSelection: NSRange? {
         guard let raw = axAttribute(element, kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
@@ -190,13 +232,13 @@ final class AXLiveTextTarget: LiveTextTarget, PinnedPasteTarget {
         if axElement(app, kAXFocusedUIElementAttribute).map({ CFEqual($0, element) }) != true {
             AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         }
-        if currentSelection != selection {
+        if selected != nil, currentSelection != selection {
             var range = CFRange(location: selection.location, length: selection.length)
             if let raw = AXValueCreate(.cfRange, &range) { AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, raw) }
         }
     }
     func hasPasteFocus(selection: NSRange) -> Bool {
-        guard window?.visible == true, currentSelection == selection,
+        guard window?.visible == true, selected == nil || currentSelection == selection,
               let focused = axElement(AXUIElementCreateApplication(processIdentifier), kAXFocusedUIElementAttribute),
               (axAttribute(element, kAXEnabledAttribute) as? Bool) != false else { return false }
         return CFEqual(focused, element)
@@ -221,6 +263,10 @@ final class AXLiveTextTarget: LiveTextTarget, PinnedPasteTarget {
 @MainActor private func axElement(_ element: AXUIElement, _ key: String) -> AXUIElement? {
     guard let value = axAttribute(element, key), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
     return (value as! AXUIElement)
+}
+@MainActor private func axAttributeIsSettable(_ element: AXUIElement, _ key: String) -> Bool {
+    var settable = DarwinBoolean(false)
+    return AXUIElementIsAttributeSettable(element, key as CFString, &settable) == .success && settable.boolValue
 }
 @MainActor private func axRect(_ element: AXUIElement) -> CGRect? {
     guard let p = axAttribute(element, kAXPositionAttribute), let s = axAttribute(element, kAXSizeAttribute),

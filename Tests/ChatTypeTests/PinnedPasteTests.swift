@@ -29,6 +29,30 @@ import Testing
     func write(_ value: String, caret: Int) -> LiveTextWriteResult { writes += 1; return .rejected }
 }
 
+@MainActor private final class EmptyUnselectedInputProbe: LiveTextTarget {
+    let pin: PasteProbe
+    var writes = 0
+    init(_ pin: PasteProbe) { self.pin = pin }
+    var value: String? { pin.value }
+    var selection: NSRange? { nil }
+    var initialSpan: LiveTextSpan? { LiveTextSpan(value: "", selection: NSRange(location: 0, length: 0)) }
+    var nativePasteTarget: (any PinnedPasteTarget)? { pin }
+    func write(_ value: String, caret: Int) -> LiveTextWriteResult { writes += 1; return .rejected }
+}
+
+@MainActor private final class InitiallyUnreadableEmptyPasteProbe: PinnedPasteTarget {
+    var storedValue: String?
+    let processIdentifier: pid_t = 23456
+    var placeholderLabel: String?
+    var focus = false
+    var value: String? { storedValue }
+    func matchesOriginal(_ original: String) -> Bool {
+        original.isEmpty && storedValue == nil
+    }
+    func requestPasteFocus(selection: NSRange) { focus = true }
+    func hasPasteFocus(selection: NSRange) -> Bool { focus }
+}
+
 @MainActor private func makeTestInjector(
     pasteboard: NSPasteboard,
     sendPaste: @escaping @MainActor (PasteEventRoute) throws -> Void,
@@ -55,6 +79,86 @@ import Testing
     #expect(try await input.finish("终稿", injector: injector) == .pasted)
     #expect(posts == [.application(pin.processIdentifier)] && target.writes == 0)
     #expect(pin.requested == [NSRange(location: 3, length: 2)])
+}
+
+@Test @MainActor func emptyUnselectedTargetUsesOneVerifiedNativePaste() async throws {
+    let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+    let pin = PasteProbe()
+    pin.value = ""
+    let target = EmptyUnselectedInputProbe(pin)
+    var posts: [PasteEventRoute] = []
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { route in
+        posts.append(route)
+        pin.value = "终稿"
+    })
+    let input = LiveTextInput(capture: { _ in target })
+    input.begin(context: nil, enabled: true)
+    #expect(try await input.finish("终稿", injector: injector) == .pasted)
+    #expect(posts == [.application(pin.processIdentifier)])
+    #expect(target.writes == 0)
+}
+
+@Test func emptySelectionlessAXTargetCreatesCaretAnchor() throws {
+    for value in ["", "\n"] {
+        let span = try #require(AXTextInsertionAnchor.span(
+            value: value,
+            selection: nil,
+            placeholder: nil,
+            numberOfCharacters: value.utf16.count
+        ))
+        #expect(span.original == value)
+        #expect(span.selection == NSRange(location: 0, length: 0))
+    }
+}
+
+@Test func missingAXValueWithZeroCharactersCreatesEmptyAnchor() throws {
+    let span = try #require(AXTextInsertionAnchor.span(
+        value: nil,
+        selection: nil,
+        placeholder: "输入消息",
+        numberOfCharacters: 0
+    ))
+    #expect(span.original.isEmpty)
+    #expect(span.selection == NSRange(location: 0, length: 0))
+}
+
+@Test @MainActor func initiallyUnreadableEmptyTargetUsesPostPasteReceiptOnce() throws {
+    let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+    let target = InitiallyUnreadableEmptyPasteProbe()
+    let span = try #require(LiveTextSpan(value: "", selection: NSRange(location: 0, length: 0)))
+    var posts = 0
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { route in
+        posts += 1
+        #expect(route == .application(target.processIdentifier))
+        target.storedValue = "终稿"
+    })
+    #expect(try injector.injectPinned(
+        text: "终稿",
+        span: span,
+        target: target,
+        configuration: InjectionConfig()
+    ) == .pasted)
+    #expect(posts == 1)
+}
+
+@Test func placeholderOnlySelectionlessAXTargetCreatesCaretAnchor() throws {
+    let span = try #require(AXTextInsertionAnchor.span(
+        value: "输入消息",
+        selection: nil,
+        placeholder: "输入消息",
+        numberOfCharacters: nil
+    ))
+    #expect(span.original == "输入消息")
+    #expect(span.selection == NSRange(location: 0, length: 0))
+}
+
+@Test func nonemptySelectionlessAXTargetIsRejectedAsUnanchored() {
+    #expect(AXTextInsertionAnchor.span(
+        value: "用户原草稿",
+        selection: nil,
+        placeholder: "输入消息",
+        numberOfCharacters: 5
+    ) == nil)
 }
 
 @Test @MainActor func ambiguousNativePasteNeverPostsTwiceOrClaimsSuccess() throws {
@@ -240,6 +344,16 @@ func clipboardRestoresOnlyAfterReceiptAndOnlyWhileStillOwned(newCopy: Bool) asyn
     #expect(!PinnedPasteReceipt.matches(observed: "终稿。", span: nonempty, inserted: "终稿。", placeholder: nil))
     let afterParagraph = try #require(LiveTextSpan(value: "\n", selection: NSRange(location: 1, length: 0)))
     #expect(!PinnedPasteReceipt.matches(observed: "终稿。", span: afterParagraph, inserted: "终稿。", placeholder: nil))
+}
+
+@Test func emptyNativeValueReceiptRequiresExactWholeContent() throws {
+    let span = try #require(LiveTextSpan(value: "", selection: NSRange(location: 0, length: 0)))
+    for final in ["终稿。", "第一行。\n第二行。"] {
+        #expect(PinnedPasteReceipt.matches(observed: final, span: span, inserted: final, placeholder: nil))
+        #expect(PinnedPasteReceipt.matches(observed: final + "\n", span: span, inserted: final, placeholder: nil))
+        #expect(!PinnedPasteReceipt.matches(observed: final + "\n\n", span: span, inserted: final, placeholder: nil))
+        #expect(!PinnedPasteReceipt.matches(observed: "别的" + final, span: span, inserted: final, placeholder: nil))
+    }
 }
 
 @Test @MainActor func emptyWebParagraphNativePasteIsAcknowledgedWithoutAnotherEvent() throws {

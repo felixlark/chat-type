@@ -212,16 +212,45 @@ func pasteReadinessRejectsLaunchAppWithoutActualEditor() {
 }
 
 @Test(arguments: ["AXWebArea", "AXStaticText", "AXGroup"])
-func readableSelectionDoesNotEstablishEditableFocus(role: String) {
+func genericAccessibilityRolesDoNotEstablishEditableFocusWithoutEditableCapability(role: String) {
     #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: false))
-    #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: true))
+    #expect(!FocusedElementInspector.isEditableTextFocus(
+        role: role,
+        valueIsSettable: true,
+        selectionIsReadable: true
+    ))
 }
 
 @Test(arguments: ["AXTextField", "AXTextArea", "AXComboBox"])
-func textFocusRequiresWritableEnabledControl(role: String) {
+func standardTextRolesUseNativePasteWithoutRequiringWritableAXValue(role: String) {
     #expect(FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: true))
-    #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: false))
+    #expect(FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: false))
     #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: true, enabled: false))
+    #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: true, secure: true))
+    #expect(!FocusedElementInspector.isEditableTextFocus(
+        role: role,
+        valueIsSettable: true,
+        isEditable: false
+    ))
+}
+
+@Test
+func editableCapabilityEstablishesFocusOutsideKnownTextRoles() {
+    #expect(FocusedElementInspector.isEditableTextFocus(
+        role: "AXGroup",
+        valueIsSettable: false,
+        isEditable: true,
+        selectionIsSettable: true
+    ))
+    #expect(!FocusedElementInspector.isEditableTextFocus(
+        role: "AXGroup",
+        valueIsSettable: true
+    ))
+    #expect(FocusedElementInspector.isEditableTextFocus(
+        role: "AXGroup",
+        valueIsSettable: false,
+        selectionIsSettable: true
+    ))
 }
 
 @Test

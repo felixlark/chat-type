@@ -1,3 +1,11 @@
+## Capability-based native paste (2026-12-07)
+
+Native text controls can expose a focused editable area without a readable selected range. The prior capture path treated that missing range as proof that no editable target existed and copied the transcript without sending a paste. Capture now uses Accessibility capabilities instead of an application identity: standard text roles are retained even when AXValue itself is not writable; another role is accepted only when it exposes a writable selection or explicit editable capability. Secure text fields and controls that explicitly report themselves as non-editable remain excluded.
+
+An empty target can be anchored without a readable selection only when its value is empty, a single structural newline, a recognized placeholder, or its character count is zero. Non-empty targets without a readable selection are not anchored and fall back to the clipboard. Captured targets now use the same one-shot native Command-V path and exact value receipt on every invocation; a non-empty draft is never overwritten by guessing a caret position.
+
+The one-shot path no longer sends a global Command-V when it cannot capture a target identity. It preserves the transcript in the clipboard and reports no editable target instead of claiming an unobserved paste. A target that disappears, changes focus, or returns an unreadable or non-exact result remains `outputUnknown`; the event is never resent and the clipboard is not restored before a possible delayed consumer.
+
 ## Paste receipt hardening (2026-12-01)
 
 Some web composers expose placeholder text as their entire AXValue. Codex can return `Ask for follow-up changes` without a trailing newline; after a real paste, the same control returns only the final text. Receipt matching therefore treats a placeholder-only value as empty only when the selection is at offset zero, and still requires the observed value to equal the inserted text or that text plus one newline. Arbitrary surrounding text never matches.

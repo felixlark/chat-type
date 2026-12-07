@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Capture empty native text targets without requiring a readable selected range, and route every captured text control through one verified native paste. The one-shot path now copies instead of sending an unobserved global Command-V when no target can be verified.
+
 ## 0.7.3 (160)
 
 - Formally integrated the Text Replacement quick-add workflow from ChatType #34, including DockSwitch shortcut migration, independent shortcut registration, Wubi encoding, duplicate/collision checks, backup-first append and input-source refresh.

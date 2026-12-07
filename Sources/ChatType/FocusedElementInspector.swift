@@ -1,13 +1,30 @@
 import ApplicationServices
 import Foundation
 
-enum FocusedElementInspector {
+struct AXTextInputCapabilities: Equatable {
     private static let textRoles: Set<String> = [
         kAXTextFieldRole as String,
         kAXTextAreaRole as String,
         kAXComboBoxRole as String,
     ]
 
+    let role: String?
+    let enabled: Bool
+    let secure: Bool
+    let isEditable: Bool?
+    let valueIsSettable: Bool
+    let selectionIsSettable: Bool
+    let selectionIsReadable: Bool
+
+    var acceptsTextInsertion: Bool {
+        guard enabled, !secure, isEditable != false else { return false }
+        if let role, Self.textRoles.contains(role) { return true }
+        if selectionIsSettable { return true }
+        return isEditable == true && (valueIsSettable || selectionIsReadable)
+    }
+}
+
+enum FocusedElementInspector {
     static func hasEditableTextFocus() -> Bool {
         guard AXIsProcessTrusted() else {
             return false
@@ -36,18 +53,41 @@ enum FocusedElementInspector {
     private static func isEditableTextFocus(_ element: AXUIElement) -> Bool {
         var roleValue: CFTypeRef?
         _ = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleValue)
+        var subroleValue: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleValue)
         var enabledValue: CFTypeRef?
         _ = AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabledValue)
-        return isEditableTextFocus(
+        var editableValue: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(element, "AXIsEditable" as CFString, &editableValue)
+        return AXTextInputCapabilities(
             role: roleValue as? String,
+            enabled: (enabledValue as? Bool) ?? true,
+            secure: (subroleValue as? String) == kAXSecureTextFieldSubrole as String,
+            isEditable: editableValue as? Bool,
             valueIsSettable: isAttributeSettable(kAXValueAttribute, on: element),
-            enabled: (enabledValue as? Bool) ?? true
-        )
+            selectionIsSettable: isAttributeSettable(kAXSelectedTextRangeAttribute, on: element),
+            selectionIsReadable: hasAttribute(kAXSelectedTextRangeAttribute, on: element)
+        ).acceptsTextInsertion
     }
 
-    static func isEditableTextFocus(role: String?, valueIsSettable: Bool, enabled: Bool = true) -> Bool {
-        guard let role else { return false }
-        return enabled && textRoles.contains(role) && valueIsSettable
+    static func isEditableTextFocus(
+        role: String?,
+        valueIsSettable: Bool,
+        enabled: Bool = true,
+        secure: Bool = false,
+        isEditable: Bool? = nil,
+        selectionIsSettable: Bool = false,
+        selectionIsReadable: Bool = false
+    ) -> Bool {
+        AXTextInputCapabilities(
+            role: role,
+            enabled: enabled,
+            secure: secure,
+            isEditable: isEditable,
+            valueIsSettable: valueIsSettable,
+            selectionIsSettable: selectionIsSettable,
+            selectionIsReadable: selectionIsReadable
+        ).acceptsTextInsertion
     }
 
     private static func focusedElement(in launchAppContext: LaunchAppContext) -> AXUIElement? {
@@ -97,4 +137,8 @@ enum FocusedElementInspector {
         ) == .success && settable.boolValue
     }
 
+    private static func hasAttribute(_ attribute: String, on element: AXUIElement) -> Bool {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success
+    }
 }
