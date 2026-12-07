@@ -183,7 +183,7 @@ struct BenchmarkRunner {
         print(renderSummary(results: results))
     }
 
-    // Use only publicly authored synthetic audio fixtures in this benchmark.
+    // Replay only user-authorized real recordings from ChatType History.
     private func runUploadComparison(modes: String) async throws {
         let selected = modes.split(separator: ",").compactMap { AudioUploadMode(rawValue: String($0)) }
         let files = benchmarkAudioFiles()
