@@ -26,6 +26,7 @@ final class PreferencesDraft: ObservableObject {
         }
     }
     var hasChanges: Bool { config != applied }
+    var appliedChatGPTAuthPolishModel: String { applied.transcription.textPolish.chatGPTResponseModel }
     var activeShortcut: ActivationShortcut { ActivationShortcut(applied.transcription) }
     var shortcutHasChanges: Bool { ActivationShortcut(config.transcription) != activeShortcut }
 
