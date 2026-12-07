@@ -42,12 +42,13 @@ import Testing
 
 @MainActor private final class InitiallyUnreadableEmptyPasteProbe: PinnedPasteTarget {
     var storedValue: String?
+    var numberOfCharacters = 0
     let processIdentifier: pid_t = 23456
     var placeholderLabel: String?
     var focus = false
     var value: String? { storedValue }
     func matchesOriginal(_ original: String) -> Bool {
-        original.isEmpty && storedValue == nil
+        original.isEmpty && storedValue == nil && numberOfCharacters == 0
     }
     func requestPasteFocus(selection: NSRange) { focus = true }
     func hasPasteFocus(selection: NSRange) -> Bool { focus }
@@ -59,7 +60,14 @@ import Testing
     init(_ pin: InitiallyUnreadableEmptyPasteProbe) { self.pin = pin }
     var value: String? { pin.value }
     var selection: NSRange? { nil }
-    var initialSpan: LiveTextSpan? { LiveTextSpan(value: "", selection: NSRange(location: 0, length: 0)) }
+    var initialSpan: LiveTextSpan? {
+        AXTextInsertionAnchor.span(
+            value: pin.value,
+            selection: nil,
+            placeholder: nil,
+            numberOfCharacters: pin.numberOfCharacters
+        )
+    }
     var nativePasteTarget: (any PinnedPasteTarget)? { pin }
     func write(_ value: String, caret: Int) -> LiveTextWriteResult { writes += 1; return .rejected }
 }
@@ -161,6 +169,7 @@ import Testing
         posts += 1
         #expect(route == .application(pin.processIdentifier))
         pin.storedValue = "终稿"
+        pin.numberOfCharacters = 2
     })
     let input = LiveTextInput(capture: { _ in target })
     input.begin(context: nil, enabled: true)

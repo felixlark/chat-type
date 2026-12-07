@@ -248,6 +248,9 @@ final class AXLiveTextTarget: LiveTextTarget, PinnedPasteTarget {
         }
     }
     func hasPasteFocus(selection: NSRange) -> Bool {
+        // Some editable controls do not expose AXSelectedTextRange until after
+        // insertion. Element and window identity remain mandatory; the value
+        // check in injectPinned separately guards the captured content.
         guard window?.visible == true, selected == nil || currentSelection == selection,
               let focused = axElement(AXUIElementCreateApplication(processIdentifier), kAXFocusedUIElementAttribute),
               (axAttribute(element, kAXEnabledAttribute) as? Bool) != false else { return false }
