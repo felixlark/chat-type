@@ -142,6 +142,60 @@ func latencyRecorderAppendsJsonlSamples() throws {
     #expect(legacy.polishUsage == result.polishUsage)
 }
 
+@Test func processingTimingReportsCompleteZeroWhenPolishWasNotCalled() {
+    let snapshot = ProcessingTiming().snapshot()
+    #expect(snapshot.polishCalls.isEmpty)
+    #expect(snapshot.polishUsage == PolishUsageSummary())
+}
+
+@Test func processingTimingMarksDoubaoUsageUnknownWithoutHTTPObservations() async throws {
+    let trace = ProcessingTiming()
+    var config = TextPolishConfig()
+    config.provider = .doubaoIME
+    config.mode = .always
+    let polisher = OpenAICompatibleTextPolisher(config: config, chatGPTAuthAvailable: false, dataLoader: { request in
+        let url = try #require(request.url)
+        let response = try #require(HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: nil, headerFields: nil
+        ))
+        let body = Data("event: scene.completed\ndata: {\"content\":\"终稿\"}\n\nevent: done\ndata: [DONE]\n\n".utf8)
+        return (body, response)
+    })
+    let result = try await ProcessingTrace.$current.withValue(trace) {
+        try await polisher.polish(text: "原文", terminologyEntries: [], hintTerms: [])
+    }
+    #expect(result.provider == .doubaoIME)
+    let snapshot = trace.snapshot()
+    #expect(snapshot.polishCalls.map(\.httpAttempts.count) == [0])
+    #expect(snapshot.polishUsage == PolishUsageSummary(usageComplete: false))
+
+    let json = try JSONEncoder().encode(snapshot)
+    var fields = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+    fields["polishUsage"] = nil
+    let legacy = try JSONSerialization.data(withJSONObject: fields)
+    #expect(try JSONDecoder().decode(ProcessingTimingSnapshot.self, from: legacy) == snapshot)
+
+    fields["polishUsage"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(PolishUsageSummary()))
+    let stale = try JSONSerialization.data(withJSONObject: fields)
+    #expect(try JSONDecoder().decode(ProcessingTimingSnapshot.self, from: stale) == snapshot)
+}
+
+@Test func processingTimingKeepsObservedUsageWhenAnotherCallHasNoHTTPObservations() {
+    let trace = ProcessingTiming()
+    let call = trace.beginPolishCall()
+    let attempt = trace.beginHTTP(call: call)
+    trace.completed(call: call, attempt: attempt, usage: ["input_tokens": 80, "output_tokens": 20])
+    trace.finished(call: call, attempt: attempt, status: 200, outcome: "response")
+    #expect(trace.snapshot().polishUsage.usageComplete)
+
+    _ = trace.beginPolishCall()
+    let summary = trace.snapshot().polishUsage
+    #expect(summary == PolishUsageSummary(
+        inputTokens: 80, outputTokens: 20, httpAttempts: 1, successfulHTTPAttempts: 1,
+        attemptsWithUsage: 1, usageComplete: false
+    ))
+}
+
 @Test func processingTimingObservesByteStreamWithoutContentType() {
     let trace = ProcessingTiming()
     let call = trace.beginPolishCall()

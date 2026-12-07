@@ -29,30 +29,29 @@ struct ProcessingTimingSnapshot: Codable, Sendable, Equatable {
     let stagesMs: [String: Double]
     let polishCalls: [PolishCallTiming]
     let pipelineReadyMs: Double?
-    var polishUsage: PolishUsageSummary
+    let polishUsage: PolishUsageSummary
 
     init(
         traceID: String,
         stagesMs: [String: Double],
         polishCalls: [PolishCallTiming],
-        pipelineReadyMs: Double?,
-        polishUsage: PolishUsageSummary? = nil
+        pipelineReadyMs: Double?
     ) {
         self.traceID = traceID
         self.stagesMs = stagesMs
         self.polishCalls = polishCalls
         self.pipelineReadyMs = pipelineReadyMs
-        self.polishUsage = polishUsage ?? PolishUsageSummary(polishCalls: polishCalls)
+        self.polishUsage = PolishUsageSummary(polishCalls: polishCalls)
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        traceID = try container.decode(String.self, forKey: .traceID)
-        stagesMs = try container.decode([String: Double].self, forKey: .stagesMs)
-        polishCalls = try container.decode([PolishCallTiming].self, forKey: .polishCalls)
-        pipelineReadyMs = try container.decodeIfPresent(Double.self, forKey: .pipelineReadyMs)
-        polishUsage = try container.decodeIfPresent(PolishUsageSummary.self, forKey: .polishUsage)
-            ?? PolishUsageSummary(polishCalls: polishCalls)
+        try self.init(
+            traceID: container.decode(String.self, forKey: .traceID),
+            stagesMs: container.decode([String: Double].self, forKey: .stagesMs),
+            polishCalls: container.decode([PolishCallTiming].self, forKey: .polishCalls),
+            pipelineReadyMs: container.decodeIfPresent(Double.self, forKey: .pipelineReadyMs)
+        )
     }
 }
 
@@ -112,7 +111,11 @@ struct PolishUsageSummary: Codable, Sendable, Equatable {
             attemptsWithUsage: attempts.filter { $0.inputTokens != nil || $0.outputTokens != nil }.count,
             attemptsWithPartialUsage: attempts.filter { ($0.inputTokens == nil) != ($0.outputTokens == nil) }.count,
             attemptsMissingUsage: attempts.filter { $0.inputTokens == nil && $0.outputTokens == nil }.count,
-            usageComplete: attempts.allSatisfy { $0.inputTokens != nil && $0.outputTokens != nil }
+            usageComplete: polishCalls.allSatisfy { call in
+                !call.httpAttempts.isEmpty && call.httpAttempts.allSatisfy {
+                    $0.inputTokens != nil && $0.outputTokens != nil
+                }
+            }
         )
     }
 }
