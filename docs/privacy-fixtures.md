@@ -2,7 +2,7 @@
 
 ChatType's public text fixtures use fictional people, organizations and portable paths. Keep private contacts, dictation history, terminology and account data out of the repository.
 
-Use real recordings from ChatType History with the user's authorization for voice testing. Synthesized speech is prohibited. Keep recordings and transcripts private and publish only anonymized results.
+Use real recordings from ChatType History with the user's authorization for voice testing. Synthesized speech is prohibited. Keep recordings and transcripts private and publish only anonymized results. Prior synthetic results are historical records. Use the original History audio, with a frozen local reference for accuracy evaluation.
 
 The name-recall fixtures deliberately include several distinct cases:
 
