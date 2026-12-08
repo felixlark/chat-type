@@ -436,6 +436,35 @@ import Testing
     #expect(posts == 0 && board.string(forType: .string) == "later user copy")
 }
 
+@Test @MainActor func targetAndClipboardTakeoverBeforeSendIsVisibleFailureWithoutPost() throws {
+    let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+    let pin = PasteProbe()
+    pin.onCheck = { count in
+        if count == 2 {
+            pin.capabilitiesCurrent = false
+            board.clearContents()
+            board.setString("later user copy", forType: .string)
+        }
+    }
+    let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
+    var posts = 0
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in posts += 1 })
+    do {
+        _ = try injector.injectPinned(
+            text: "终稿",
+            span: span,
+            target: pin,
+            configuration: InjectionConfig()
+        )
+        Issue.record("Clipboard takeover must not be reported as a usable copied fallback")
+    } catch {
+        #expect(error as? InjectionError == .clipboardChanged)
+        #expect(error.localizedDescription.contains("剪贴板已变化"))
+    }
+    #expect(posts == 0)
+    #expect(board.string(forType: .string) == "later user copy")
+}
+
 @Test(arguments: [false, true]) @MainActor
 func clipboardRestoresOnlyAfterReceiptAndOnlyWhileStillOwned(newCopy: Bool) async throws {
     let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }

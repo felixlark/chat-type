@@ -214,6 +214,7 @@ final class TextInjector: TextInjecting {
         guard target.hasPasteFocus(selection: span.selection),
               target.hasCurrentPasteCapabilities(),
               target.matchesOriginal(span.original) else {
+            guard pasteboard.changeCount == ownedChangeCount else { throw InjectionError.clipboardChanged }
             return .copiedToClipboard(reason: .originalTargetUnavailable)
         }
         guard pasteboard.changeCount == ownedChangeCount else { throw InjectionError.clipboardChanged }
