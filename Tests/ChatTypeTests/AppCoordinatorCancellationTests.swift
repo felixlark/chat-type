@@ -211,6 +211,7 @@ private final class FakeLatencyRecorder: LatencyRecording, @unchecked Sendable {
 private enum ScriptedCoordinatorPipelineOutcome: Sendable {
     case success(String)
     case retryableCloudflare(Int)
+    case deepSeekCloudflare(Int)
     case doubaoPartial
 }
 
@@ -263,6 +264,8 @@ private final class CoordinatorPipelineScript: @unchecked Sendable {
             throw DoubaoTranscriptionFailure(partialText: "前半句", detail: "测试断线", requestID: "request-before-retry", underlyingError: URLError(.networkConnectionLost))
         case .retryableCloudflare(let attempts):
             throw TranscriptionError.retryableCloudflareChallenge(attempts: attempts)
+        case .deepSeekCloudflare(let status):
+            throw DeepSeekTranscriptionError.cloudflareChallenge(status: status)
         }
     }
 }
@@ -767,6 +770,64 @@ struct AppCoordinatorCancellationTests {
             RecoveryHistoryPreview.recentItems(from: recoveryRecords, kind: .asr, limit: 10).map(\.copyText)
                 == ["retry final"]
         )
+    }
+
+    @Test
+    func deepSeekCloudflareChallengeRetainsRecordingAndManualRetrySendsOnce() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let originalAudioURL = root.appendingPathComponent("deepseek-original.wav")
+        try Data("saved-deepseek-audio".utf8).write(to: originalAudioURL)
+
+        let recorder = FakeCoordinatorRecorder()
+        recorder.nextAudio = RecordedAudio(fileURL: originalAudioURL, durationMs: 1_000)
+        let overlay = FakeCoordinatorOverlay()
+        let statusMenu = FakeCoordinatorStatusMenu()
+        let injector = FakeCoordinatorInjector()
+        let script = CoordinatorPipelineScript(outcomes: [
+            .deepSeekCloudflare(403),
+            .success("manual retry final"),
+        ])
+        let coordinator = AppCoordinator(liveTextInput: FakeLiveTextInput(),
+            microphoneAccessRequester: {},
+            configStore: ConfigStore(fileManager: .default, homeDirectoryURL: root),
+            config: legacyAccountConfig(),
+            notifier: FakeCoordinatorNotifier(),
+            injector: injector,
+            overlay: overlay,
+            authManager: FakeChatGPTAuthManager(),
+            latencyRecorder: FakeLatencyRecorder(),
+            historyRecorder: FakeCoordinatorHistoryRecorder(),
+            recorderFactory: { _ in recorder },
+            statusMenuFactory: { _, _, _ in statusMenu },
+            pipelineFactory: { _, _, policy in script.makePipeline(policy: policy) }
+        )
+
+        coordinator.recorder = recorder
+        coordinator.statusMenu = statusMenu
+        coordinator.handleHotkeyPress()
+        await waitForCoordinatorState(coordinator, toBecome: .recording)
+        coordinator.handleHotkeyPress()
+        await waitForCondition { overlay.retryableErrors.count == 1 }
+
+        #expect(overlay.retryableErrors[0].contains("Cloudflare 403 challenge"))
+        #expect(overlay.retryableErrors[0].contains("录音已保留"))
+        #expect(FileManager.default.fileExists(atPath: originalAudioURL.path))
+        #expect(script.policies == [.automatic])
+        #expect(script.audioPaths.count == 1)
+
+        // No automatic challenge retry: the coordinator waits for the user.
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(script.audioPaths.count == 1)
+
+        overlay.onRetry?()
+        await waitForCondition { injector.injectCallCount == 1 }
+
+        #expect(script.policies == [.automatic, .manualRetry])
+        #expect(script.audioPaths.count == 2)
+        #expect(script.audioPaths[1] == script.audioPaths[0])
+        #expect(FileManager.default.fileExists(atPath: script.audioPaths[1]))
     }
 
     @Test

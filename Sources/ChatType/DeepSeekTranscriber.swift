@@ -39,6 +39,10 @@ enum DeepSeekTranscriptionError: LocalizedError, Sendable {
 
     var isRetryable: Bool {
         switch self {
+        case .cloudflareChallenge:
+            // Challenges are user-retryable only. The transcriber performs one
+            // request per explicit attempt and never retries a challenge itself.
+            return true
         case .requestFailed(let status):
             return status == 408 || status == 429 || (500...599).contains(status)
         case .invalidResponse:

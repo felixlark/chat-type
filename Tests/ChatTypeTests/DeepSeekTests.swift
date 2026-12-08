@@ -317,10 +317,12 @@ private func deepSeekAudioFixture(
 }
 
 @Test func deepSeekClassifiesCloudflareChallengeWithoutCallingItAnAuthFailure() async throws {
+    let capture = DeepSeekRequestCapture()
     let transcriber = DeepSeekTranscriber(
         keyStore: MemoryMarkpipeKeys(),
         dataLoader: { request in
-            (Data("<html><body>Cloudflare challenge</body></html>".utf8),
+            capture.append(request)
+            return (Data("<html><body>Cloudflare challenge</body></html>".utf8),
                 HTTPURLResponse(
                     url: request.url!,
                     statusCode: 403,
@@ -335,8 +337,9 @@ private func deepSeekAudioFixture(
     } catch let error as DeepSeekTranscriptionError {
         #expect(error.localizedDescription.contains("Cloudflare 403 challenge"))
         #expect(!error.localizedDescription.contains("鉴权失败"))
-        #expect(!DeepSeekTranscriber.isRetryable(error))
+        #expect(DeepSeekTranscriber.isRetryable(error))
     }
+    #expect(capture.requests.count == 1)
 }
 
 @Test func deepSeekTreatsMarkpipeFiveHundredsAsRetryableServiceFailure() async throws {
