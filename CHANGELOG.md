@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- History now loads the ten most recent metadata summaries on first open and fetches older cursor pages on demand. Full-record detail, audio, filters and search remain available across the complete local archive.
 - Hardened paste delivery with exact empty-composer placeholder receipts, a complete synthetic Command-V event sequence, and explicit delivered/unchanged/ambiguous outcomes. Focus loss or any other uncertainty remains ambiguous; ambiguous output is never resent or reported as pasted, while definitely unchanged output remains in the clipboard.
 - Reused the verified paste path for one-shot injection by capturing the current Accessibility text target at output time.
 

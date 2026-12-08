@@ -738,7 +738,7 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
         HistoryRecordPresentation.formatDuration(audioDurationMs)
     }
 
-    init(record: RecoveryRecord, recoveryDirectoryURL: URL) {
+    init(record: RecoveryRecord, recoveryDirectoryURL: URL, audioAvailable: Bool? = nil) {
         id = record.id
         timestamp = record.timestamp
         audioFileName = record.audioFileName
@@ -750,24 +750,44 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
         asrText = record.asrText
         polishText = record.polishText
         attemptCount = record.attempts?.count ?? 0
-        let audioURL = record.audioURL(baseDirectory: recoveryDirectoryURL)
-        audioAvailable = FileManager.default.fileExists(atPath: audioURL.path)
+        if let audioAvailable {
+            self.audioAvailable = audioAvailable
+        } else {
+            let audioURL = record.audioURL(baseDirectory: recoveryDirectoryURL)
+            self.audioAvailable = FileManager.default.fileExists(atPath: audioURL.path)
+        }
 
         let primary = record.attempts?.last(where: { $0.resolvedKind == .full })
             ?? record.attempts?.last
         primaryAttemptID = primary?.id
-        let presentation = HistoryRecordPresentation(
-            record: record,
-            selectedAttemptID: primary?.id,
-            audioAvailable: audioAvailable
+        if let primary {
+            let presentation = HistoryRecordPresentation(
+                record: record,
+                selectedAttemptID: primary.id,
+                audioAvailable: self.audioAvailable
+            )
+            stageStates = presentation.stages.map(\.state)
+        } else {
+            stageStates = Array(repeating: .unavailable, count: HistoryStagePosition.allCases.count)
+        }
+        let parts = Calendar.current.dateComponents(
+            [.year, .month, .day, .hour, .minute],
+            from: timestamp
         )
-        stageStates = presentation.stages.isEmpty
-            ? Array(repeating: .unavailable, count: HistoryStagePosition.allCases.count)
-            : presentation.stages.map(\.state)
+        let year = parts.year ?? 0
+        let month = parts.month ?? 0
+        let day = parts.day ?? 0
+        let hour = parts.hour ?? 0
+        let minute = parts.minute ?? 0
+        let paddedMonth = month < 10 ? "0\(month)" : "\(month)"
+        let paddedDay = day < 10 ? "0\(day)" : "\(day)"
+        let paddedHour = hour < 10 ? "0\(hour)" : "\(hour)"
+        let paddedMinute = minute < 10 ? "0\(minute)" : "\(minute)"
         let dateText = [
-            timestamp.formatted(date: .numeric, time: .shortened),
-            timestamp.formatted(date: .abbreviated, time: .omitted),
-            timestamp.formatted(date: .numeric, time: .omitted)
+            "\(year)-\(paddedMonth)-\(paddedDay) \(paddedHour):\(paddedMinute)",
+            "\(year)/\(paddedMonth)/\(paddedDay)",
+            "\(year)年\(month)月\(day)日",
+            "\(year)\(paddedMonth)\(paddedDay)"
         ]
         searchableText = ([
             record.asrText,
