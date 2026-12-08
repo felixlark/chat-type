@@ -12,9 +12,11 @@ import Testing
     let processIdentifier: pid_t = 12345
     var placeholderLabel: String?
     var focus = true
+    var capabilitiesCurrent = true
     var checks = 0
     var onCheck: ((Int) -> Void)?
     func hasPasteFocus(selection: NSRange) -> Bool { checks += 1; onCheck?(checks); return focus }
+    func hasCurrentPasteCapabilities() -> Bool { capabilitiesCurrent }
 }
 
 @MainActor private final class WebInputProbe: LiveTextTarget {
@@ -45,6 +47,7 @@ import Testing
     var placeholderLabel: String?
     var focus = true
     var value: String? { storedValue }
+    func hasCurrentPasteCapabilities() -> Bool { true }
     func matchesOriginal(_ original: String) -> Bool {
         original.isEmpty && storedValue == nil && numberOfCharacters == 0
     }
@@ -366,6 +369,41 @@ import Testing
     let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in posts += 1 })
     #expect(try injector.injectPinned(text: "终稿", span: span, target: pin, configuration: InjectionConfig()) == .copiedToClipboard(reason: .originalTargetUnavailable))
     #expect(posts == 0 && pin.value == span.original)
+}
+
+@Test @MainActor func preSendCapabilityLossFallsBackWithoutPosting() throws {
+    let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+    let pin = PasteProbe()
+    pin.onCheck = { count in if count == 2 { pin.capabilitiesCurrent = false } }
+    let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
+    var posts = 0
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in posts += 1 })
+    #expect(try injector.injectPinned(
+        text: "终稿",
+        span: span,
+        target: pin,
+        configuration: InjectionConfig()
+    ) == .copiedToClipboard(reason: .originalTargetUnavailable))
+    #expect(posts == 0)
+    #expect(pin.value == span.original)
+    #expect(board.string(forType: .string) == "终稿")
+}
+
+@Test @MainActor func unsafeCapabilitiesFallBackBeforeAnyPost() throws {
+    let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+    let pin = PasteProbe()
+    pin.capabilitiesCurrent = false
+    let span = try #require(LiveTextSpan(value: pin.value!, selection: NSRange(location: 3, length: 2)))
+    var posts = 0
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in posts += 1 })
+    #expect(try injector.injectPinned(
+        text: "终稿",
+        span: span,
+        target: pin,
+        configuration: InjectionConfig()
+    ) == .copiedToClipboard(reason: .originalTargetUnavailable))
+    #expect(posts == 0)
+    #expect(board.string(forType: .string) == "终稿")
 }
 
 @Test @MainActor func unfocusedTargetStaysUnfocusedAndCopiesWithoutPosting() throws {

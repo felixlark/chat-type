@@ -199,15 +199,7 @@ final class AXLiveTextTarget: LiveTextTarget, PinnedPasteTarget {
         guard let context, AXIsProcessTrusted(),
               let element = axElement(AXUIElementCreateApplication(context.processIdentifier), kAXFocusedUIElementAttribute)
         else { return nil }
-        let capabilities = AXTextInputCapabilities(
-            role: axAttribute(element, kAXRoleAttribute) as? String,
-            enabled: (axAttribute(element, kAXEnabledAttribute) as? Bool) ?? true,
-            secure: (axAttribute(element, kAXSubroleAttribute) as? String) == kAXSecureTextFieldSubrole as String,
-            isEditable: axAttribute(element, "AXIsEditable") as? Bool,
-            valueIsSettable: axAttributeIsSettable(element, kAXValueAttribute),
-            selectionIsSettable: axAttributeIsSettable(element, kAXSelectedTextRangeAttribute)
-        )
-        guard capabilities.acceptsTextInsertion else { return nil }
+        guard capabilities(of: element).acceptsTextInsertion else { return nil }
         return AXLiveTextTarget(element, window: InputWindowAnchor.capture(context), pid: context.processIdentifier)
     }
     var value: String? { axAttribute(element, kAXValueAttribute) as? String }
@@ -230,6 +222,19 @@ final class AXLiveTextTarget: LiveTextTarget, PinnedPasteTarget {
         if let current = value { return current == original }
         guard original.isEmpty else { return false }
         return (axAttribute(element, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue == 0
+    }
+    func hasCurrentPasteCapabilities() -> Bool {
+        Self.capabilities(of: element).acceptsTextInsertion
+    }
+    private static func capabilities(of element: AXUIElement) -> AXTextInputCapabilities {
+        AXTextInputCapabilities(
+            role: axAttribute(element, kAXRoleAttribute) as? String,
+            enabled: (axAttribute(element, kAXEnabledAttribute) as? Bool) ?? true,
+            secure: (axAttribute(element, kAXSubroleAttribute) as? String) == kAXSecureTextFieldSubrole as String,
+            isEditable: axAttribute(element, "AXIsEditable") as? Bool,
+            valueIsSettable: axAttributeIsSettable(element, kAXValueAttribute),
+            selectionIsSettable: axAttributeIsSettable(element, kAXSelectedTextRangeAttribute)
+        )
     }
     private var currentSelection: NSRange? {
         guard let raw = axAttribute(element, kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }

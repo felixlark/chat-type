@@ -103,6 +103,7 @@ protocol PinnedPasteTarget: AnyObject {
     var placeholderLabel: String? { get }
     func matchesOriginal(_ original: String) -> Bool
     func hasPasteFocus(selection: NSRange) -> Bool
+    func hasCurrentPasteCapabilities() -> Bool
 }
 
 extension PinnedPasteTarget {
@@ -199,6 +200,7 @@ final class TextInjector: TextInjecting {
     func injectPinned(text: String, span: LiveTextSpan, target: any PinnedPasteTarget,
                       configuration: InjectionConfig) throws -> InjectionOutcome {
         guard target.hasPasteFocus(selection: span.selection),
+              target.hasCurrentPasteCapabilities(),
               target.matchesOriginal(span.original) else {
             _ = try copyToClipboard(text: text)
             return .copiedToClipboard(reason: .originalTargetUnavailable)
@@ -209,11 +211,12 @@ final class TextInjector: TextInjecting {
         let ownedChangeCount = pasteboard.changeCount
         // The existing pre-paste settle also applies to the pinned path.
         usleep(60_000)
-        let targetReady = target.hasPasteFocus(selection: span.selection) && target.matchesOriginal(span.original)
-        guard pasteboard.changeCount == ownedChangeCount else { throw InjectionError.clipboardChanged }
-        guard targetReady else {
+        guard target.hasPasteFocus(selection: span.selection),
+              target.hasCurrentPasteCapabilities(),
+              target.matchesOriginal(span.original) else {
             return .copiedToClipboard(reason: .originalTargetUnavailable)
         }
+        guard pasteboard.changeCount == ownedChangeCount else { throw InjectionError.clipboardChanged }
         // Keep post -> receipt synchronous on MainActor. Cancellation cannot
         // interleave a cancelled journal between the event and its receipt.
         try sendPaste(.application(target.processIdentifier))

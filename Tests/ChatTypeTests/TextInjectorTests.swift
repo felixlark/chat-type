@@ -270,6 +270,43 @@ func editableCapabilityEstablishesFocusOutsideKnownTextRoles() {
 }
 
 @Test
+func capabilityRevalidationRejectsSecurityOrEditabilityLoss() {
+    let initial = AXTextInputCapabilities(
+        role: "AXTextArea",
+        enabled: true,
+        secure: false,
+        isEditable: nil,
+        valueIsSettable: true,
+        selectionIsSettable: false
+    )
+    #expect(initial.acceptsTextInsertion)
+    #expect(!AXTextInputCapabilities(
+        role: "AXTextArea",
+        enabled: true,
+        secure: true,
+        isEditable: nil,
+        valueIsSettable: true,
+        selectionIsSettable: false
+    ).acceptsTextInsertion)
+    #expect(!AXTextInputCapabilities(
+        role: "AXTextArea",
+        enabled: true,
+        secure: false,
+        isEditable: false,
+        valueIsSettable: true,
+        selectionIsSettable: false
+    ).acceptsTextInsertion)
+    #expect(!AXTextInputCapabilities(
+        role: "AXTextArea",
+        enabled: true,
+        secure: false,
+        isEditable: nil,
+        valueIsSettable: false,
+        selectionIsSettable: true
+    ).acceptsTextInsertion)
+}
+
+@Test
 func pasteSelectionGuardRejectsNewReadableSelectionOutsideFrozenAnchor() {
     let anchor = NSRange(location: 0, length: 0)
     #expect(PasteSelectionGuard.accepts(frozen: nil, current: nil, anchor: anchor))
