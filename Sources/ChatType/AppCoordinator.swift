@@ -543,19 +543,44 @@ final class AppCoordinator {
     }
 
     private func savePreferences(_ newConfig: AppConfig) -> Result<Void, any Error> {
+        let previousActivation = hotkeyRegistration.shortcut
+        let previousTextReplacement = textReplacement.activeConfig
+        hotkeyRegistration.suspend()
+        textReplacement.suspend()
         do {
-            try textReplacement.replace(with: newConfig.textReplacement) {
-                try hotkeyRegistration.replace(with: ActivationShortcut(newConfig.transcription)) {
-                    try configStore.save(newConfig)
-                }
-            }
+            try hotkeyRegistration.replace(
+                with: ActivationShortcut(newConfig.transcription),
+                persist: {}
+            )
+            try textReplacement.replace(with: newConfig.textReplacement, persist: {})
+            try configStore.save(newConfig)
             config = newConfig
             updateStatusMenuModels()
             // Saving future choices must not make an active task look Ready.
             refreshReadyState(detailOverride: "Settings saved", state: .ready)
             prewarmAuthIfNeeded()
             return .success(())
-        } catch { return .failure(error) }
+        } catch {
+            hotkeyRegistration.suspend()
+            textReplacement.suspend()
+            if let previousActivation {
+                do {
+                    try hotkeyRegistration.replace(with: previousActivation, persist: {})
+                } catch {
+                    logger.error(
+                        "Could not restore activation shortcut: \(error.localizedDescription, privacy: .public)"
+                    )
+                }
+            }
+            do {
+                try textReplacement.replace(with: previousTextReplacement, persist: {})
+            } catch {
+                logger.error(
+                    "Could not restore text replacement shortcut: \(error.localizedDescription, privacy: .public)"
+                )
+            }
+            return .failure(error)
+        }
     }
 
     private func applyPendingPreferences() -> Bool {
