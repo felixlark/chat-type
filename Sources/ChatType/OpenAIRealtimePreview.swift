@@ -315,11 +315,11 @@ final class OpenAIRealtimeGrowingPCM {
         try? handle.close()
     }
 
-    func next() throws -> Data? {
+    func next(includePartial: Bool = false) throws -> Data? {
         try handle.seek(toOffset: offset)
         let data = try handle.read(upToCount: 4_800) ?? Data()
-        guard data.count == 4_800 else { return nil }
-        offset += 4_800
+        guard !data.isEmpty, includePartial || data.count == 4_800 else { return nil }
+        offset += UInt64(data.count)
         return data
     }
 }
@@ -448,6 +448,18 @@ final class OpenAIRealtimePreview: OpenAIRealtimePreviewControlling {
             guard let chunk = try reader?.next() else {
                 guard await control.isFinishRequested() else {
                     try await Task.sleep(for: .milliseconds(50))
+                    continue
+                }
+                if let tail = try reader?.next(includePartial: true) {
+                    try await socket.send(OpenAIRealtimeProtocol.append(audio: tail))
+                    let tailMilliseconds = max(1, tail.count / 48)
+                    turnMilliseconds += tailMilliseconds
+                    if OpenAIRealtimeAudioSignal.containsSpeech(tail) {
+                        speechSeen = true
+                        silenceMilliseconds = 0
+                    } else if speechSeen {
+                        silenceMilliseconds += tailMilliseconds
+                    }
                     continue
                 }
                 if speechSeen {

@@ -577,7 +577,10 @@ struct ConfigStore {
         try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
 
         guard fileManager.fileExists(atPath: configURL.path) else {
-            let config = AppConfig()
+            var config = AppConfig()
+            if let migrated = migratedTextReplacement() {
+                config.textReplacement = migrated
+            }
             try save(config)
             return config
         }

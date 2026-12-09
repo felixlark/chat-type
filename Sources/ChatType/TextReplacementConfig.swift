@@ -121,6 +121,13 @@ struct TextReplacementConfig: Codable, Equatable, Sendable {
         case shortcut
     }
 
+    func resolvingActivationConflict(with activation: ActivationShortcut) -> Self {
+        guard isEnabled, shortcut.conflicts(with: activation) else { return self }
+        var resolved = self
+        resolved.isEnabled = false
+        return resolved
+    }
+
     static func migratedLegacySettings() -> Self? {
         for suiteName in ["me.longbiaochen.dock-switch", "io.github.felixlark.dock-switch"] {
             guard let defaults = UserDefaults(suiteName: suiteName) else { continue }

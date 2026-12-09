@@ -198,11 +198,14 @@ final class AppCoordinator {
             switch launchMode {
             case .normal, .settings:
                 config = try configStore.load()
-                textReplacement.apply(config.textReplacement)
                 try (recoveryRecorder as? RecoveryStore)?.recoverInterruptedRecordings()
                 recorder = recorderFactory(config.transcription)
 
-                try hotkeyRegistration.replace(with: ActivationShortcut(config.transcription), persist: {})
+                let activation = ActivationShortcut(config.transcription)
+                try hotkeyRegistration.replace(with: activation, persist: {})
+                textReplacement.apply(
+                    config.textReplacement.resolvingActivationConflict(with: activation)
+                )
                 notifier.ensureAuthorization()
                 installStatusMenuIfNeeded()
                 refreshReadyState()

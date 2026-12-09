@@ -94,6 +94,31 @@ import Testing
     #expect(saved.textReplacement == migrated)
 }
 
+@Test func firstConfigAlsoMigratesLegacyTextReplacement() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("chattype-first-config-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let migrated = TextReplacementConfig(
+        isEnabled: false,
+        shortcut: TextReplacementShortcut(
+            keyCode: UInt32(kVK_ANSI_Grave),
+            modifiers: UInt32(cmdKey | controlKey)
+        )
+    )
+    let store = ConfigStore(
+        homeDirectoryURL: root,
+        migratedTextReplacement: { migrated }
+    )
+
+    let config = try store.load()
+    #expect(config.textReplacement == migrated)
+    let persisted = try JSONDecoder().decode(
+        AppConfig.self,
+        from: Data(contentsOf: store.configURL)
+    )
+    #expect(persisted.textReplacement == migrated)
+}
+
 @Test func manualTextReplacementShortcutIsOneTokenAndPreservesText() {
     #expect(TextReplacementInputPolicy.normalizedShortcut(" ippl ") == "ippl")
     #expect(TextReplacementInputPolicy.normalizedShortcut("omw") == "omw")
@@ -306,6 +331,18 @@ import Testing
     } else {
         Issue.record("Conflicting shortcuts must not be saved")
     }
+}
+
+@Test func textReplacementDisablesItselfWhenActivationAlreadyOwnsTheShortcut() {
+    let activation = ActivationShortcut(keyCode: 50, modifiers: UInt32(cmdKey | shiftKey))
+    let conflicting = TextReplacementConfig(
+        isEnabled: true,
+        shortcut: TextReplacementShortcut(activation)
+    )
+    #expect(conflicting.resolvingActivationConflict(with: activation) == TextReplacementConfig(
+        isEnabled: false,
+        shortcut: conflicting.shortcut
+    ))
 }
 
 private struct LegacyShortcutFixture: Encodable {

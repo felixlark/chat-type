@@ -107,6 +107,22 @@ func openAIRealtimeGrowingPCMIgnoresProvisionalDataLength() throws {
 }
 
 @Test
+func openAIRealtimeGrowingPCMDrainsFinalPartialChunk() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try makeGrowingWAV(seconds: 1.45, sampleValue: 1_000).write(to: url)
+
+    let reader = try OpenAIRealtimeGrowingPCM(url: url)
+    var fullBytes = 0
+    while let chunk = try reader.next() {
+        fullBytes += chunk.count
+    }
+    #expect(fullBytes == 67_200)
+    #expect(try reader.next(includePartial: true)?.count == 2_400)
+    #expect(try reader.next(includePartial: true) == nil)
+}
+
+@Test
 func openAIRealtimeAudioSignalDistinguishesSpeechFromSilence() {
     let silence = Data(repeating: 0, count: 4_800)
     var speech = Data()

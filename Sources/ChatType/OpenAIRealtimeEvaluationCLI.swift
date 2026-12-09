@@ -95,7 +95,7 @@ enum OpenAIRealtimeEvaluationCLI {
 
         let source = try OpenAIRealtimeGrowingPCM(url: options.audioURL)
         var pcm = Data()
-        while let chunk = try source.next() {
+        while let chunk = try source.next(includePartial: true) {
             pcm.append(chunk)
         }
         guard !pcm.isEmpty else { throw EvaluationError.emptyAudio }
