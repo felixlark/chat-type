@@ -27,6 +27,22 @@ extension PreferencesView {
             }
             Divider()
             providerRow(
+                "OpenAI API",
+                status: providers.value.checked ? (openAIKeySaved ? "已保存" : "需要填写") : "检查中…",
+                ready: providers.value.checked ? openAIKeySaved : nil,
+                capabilities: [.livePreview, .recognition],
+                detail: "实时预览 \(OpenAIRealtimeProtocol.model) · 最终识别 \(config.transcription.openAIModel) · \(URL(string: config.transcription.openAITranscriptionURL)?.host ?? "配置端点") · 独立 Keychain；官方端点按量计费。",
+                accessory: {
+                    ServiceKeyButton(
+                        title: "OpenAI",
+                        text: $openAIKeyInput,
+                        saved: openAIKeySaved,
+                        save: saveOpenAIKey
+                    )
+                }
+            )
+            Divider()
+            providerRow(
                 "Doubao IME",
                 status: !providers.value.checked ? "检查中…" : providers.value.doubaoInstalled ? "已安装" : "未安装",
                 ready: providers.value.checked ? providers.value.doubaoInstalled : nil,
@@ -233,6 +249,20 @@ extension PreferencesView {
         }
     }
 
+    func saveOpenAIKey() {
+        do {
+            try openAIKeyStore.save(openAIKeyInput)
+            openAIKeyInput = ""
+            openAIKeySaved = true
+            providers.refresh()
+            saveMessage = "OpenAI API Key 已保存到 Keychain；下一次 F5 或按当前流程重跑会使用所选识别服务。"
+            saveIsError = false
+        } catch {
+            saveMessage = error.localizedDescription
+            saveIsError = true
+        }
+    }
+
     func saveGLMKey() {
         do {
             try glmKeyStore.save(glmKeyInput)
@@ -420,7 +450,7 @@ extension PreferencesView {
 
 }
 
-private struct ServiceKeyButton: View {
+struct ServiceKeyButton: View {
     let title: String
     @Binding var text: String
     let saved: Bool

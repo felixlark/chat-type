@@ -279,7 +279,7 @@ struct HistoryRecordPresentation: Sendable, Equatable {
         }
 
         let effectiveOutcome = selected?.outcome ?? record.outcome
-        let effectiveError = selected?.stages.error ?? record.errorMessage
+        let effectiveError = SensitiveTextRedactor.redact(selected?.stages.error ?? record.errorMessage)
         self.status = HistoryStatusPresentation.make(outcome: effectiveOutcome, error: effectiveError)
         self.stages = selected.map {
             Self.makeStages(record: record, attempt: $0, audioAvailable: audioAvailable)
@@ -302,7 +302,7 @@ struct HistoryRecordPresentation: Sendable, Equatable {
             ?? record.polishText
             ?? record.errorMessage
             ?? "未命名语音"
-        self.title = Self.collapse(summary, limit: 90)
+        self.title = Self.collapse(SensitiveTextRedactor.redact(summary) ?? summary, limit: 90)
 
         let snapshot = selected?.snapshot ?? record.snapshot
         let recognition = snapshot?.provider.title ?? "识别路线未记录"
@@ -709,9 +709,9 @@ extension HistoryStatusPresentation {
         case "polishComplete":
             return .init(label: "仅润色完成", detail: nil, tone: .neutral)
         case "error":
-            return .init(label: "处理失败", detail: error, tone: .failure)
+            return .init(label: "处理失败", detail: SensitiveTextRedactor.redact(error), tone: .failure)
         default:
-            return .init(label: outcome, detail: error, tone: .neutral)
+            return .init(label: outcome, detail: SensitiveTextRedactor.redact(error), tone: .neutral)
         }
     }
 }
@@ -739,7 +739,7 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
 
     var displayTitle: String {
         HistoryRecordPresentation.collapse(
-            asrText ?? polishText ?? errorMessage ?? "未命名语音",
+            SensitiveTextRedactor.redact(asrText ?? polishText ?? errorMessage) ?? "未命名语音",
             limit: 110
         )
     }
@@ -756,7 +756,7 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
         appName = record.appName
         appBundleIdentifier = record.appBundleIdentifier
         outcome = record.outcome
-        errorMessage = record.errorMessage
+        errorMessage = SensitiveTextRedactor.redact(record.errorMessage)
         asrText = record.asrText
         polishText = record.polishText
         attemptCount = record.attempts?.count ?? 0
@@ -782,7 +782,7 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
         searchableText = ([
             record.asrText,
             record.polishText,
-            record.errorMessage,
+            SensitiveTextRedactor.redact(record.errorMessage),
             record.appName,
             record.attempts?.flatMap { attempt in
                 [

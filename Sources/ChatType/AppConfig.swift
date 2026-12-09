@@ -3,6 +3,7 @@ import Foundation
 struct AppConfig: Codable, Sendable, Equatable {
     var transcription: TranscriptionConfig = .init()
     var injection: InjectionConfig = .init()
+    var textReplacement: TextReplacementConfig = .init()
 
     init() {
         transcription.provider = .doubaoIME
@@ -19,6 +20,10 @@ struct AppConfig: Codable, Sendable, Equatable {
             transcription.textPolish.provider = .chatGPTAuth
         }
         injection = try container.decodeIfPresent(InjectionConfig.self, forKey: .injection) ?? .init()
+        textReplacement = try container.decodeIfPresent(
+            TextReplacementConfig.self,
+            forKey: .textReplacement
+        ) ?? .init()
     }
 }
 
@@ -85,6 +90,7 @@ enum LivePreviewProvider: String, Codable, Sendable, Equatable, CaseIterable, Id
     case automatic
     case doubaoIME
     case appleSpeech
+    case openAIRealtime
 
     var id: String { rawValue }
 
@@ -93,17 +99,20 @@ enum LivePreviewProvider: String, Codable, Sendable, Equatable, CaseIterable, Id
         case .automatic: return "跟随识别服务"
         case .doubaoIME: return "豆包实时预览"
         case .appleSpeech: return "Apple 本机预览"
+        case .openAIRealtime: return "OpenAI 实时预览"
         }
     }
 
     var detail: String {
         switch self {
         case .automatic:
-            return "豆包识别使用豆包预览；ChatGPT 识别在可用时使用 Apple 本机预览；DeepSeek API 只显示录音状态。"
+            return "豆包识别使用豆包预览；ChatGPT 识别在可用时使用 Apple 本机预览；OpenAI API 使用同一 Key 的实时转写；DeepSeek API 只显示录音状态。"
         case .doubaoIME:
             return "录音同时送往豆包实时接口；最终转写仍使用识别服务中的选择。"
         case .appleSpeech:
             return "录音只在本机预览；最终转写仍使用 ChatGPT 账户的完整录音路线。"
+        case .openAIRealtime:
+            return "录音同时送往 OpenAI Realtime；最终转写仍使用当前 OpenAI API 模型。实时预览和最终识别可能分别计费。"
         }
     }
 
@@ -115,11 +124,14 @@ enum LivePreviewProvider: String, Codable, Sendable, Equatable, CaseIterable, Id
         case .automatic:
             if provider == .doubaoIME { return .doubaoIME }
             if provider == .chatGPTManagedAuth, applePreviewAvailable { return .appleSpeech }
+            if provider == .openAICompatible { return .openAIRealtime }
             return nil
         case .doubaoIME:
             return .doubaoIME
         case .appleSpeech:
             return provider == .chatGPTManagedAuth && applePreviewAvailable ? .appleSpeech : nil
+        case .openAIRealtime:
+            return provider == .openAICompatible ? .openAIRealtime : nil
         }
     }
 
@@ -138,6 +150,7 @@ enum LivePreviewProvider: String, Codable, Sendable, Equatable, CaseIterable, Id
 enum LivePreviewSource: Sendable, Equatable {
     case doubaoIME
     case appleSpeech
+    case openAIRealtime
 }
 
 enum TextPolishMode: String, Codable, Sendable, Equatable, CaseIterable {
@@ -516,13 +529,26 @@ enum ConfigError: LocalizedError {
 struct ConfigStore {
     let fileManager: FileManager
     let homeDirectoryURL: URL
+    let migratedTextReplacement: () -> TextReplacementConfig?
+    let migrateLegacyOpenAIKey: (inout TranscriptionConfig) throws -> Bool
 
     init(
         fileManager: FileManager = .default,
-        homeDirectoryURL: URL? = nil
+        homeDirectoryURL: URL? = nil,
+        migratedTextReplacement: @escaping () -> TextReplacementConfig? = {
+            TextReplacementConfig.migratedLegacySettings()
+        },
+        migrateLegacyOpenAIKey: @escaping (inout TranscriptionConfig) throws -> Bool = { config in
+            try LegacyOpenAIAPIKeyMigration.migrate(
+                config: &config,
+                keyStore: KeychainOpenAIAPIKeyStore()
+            )
+        }
     ) {
         self.fileManager = fileManager
         self.homeDirectoryURL = homeDirectoryURL ?? fileManager.homeDirectoryForCurrentUser
+        self.migratedTextReplacement = migratedTextReplacement
+        self.migrateLegacyOpenAIKey = migrateLegacyOpenAIKey
     }
 
     var directoryURL: URL {
@@ -545,7 +571,8 @@ struct ConfigStore {
 
         let data = try Data(contentsOf: configURL)
         // Preserve original bytes before the decoder migrates legacy input-method shortcuts.
-        if let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if let root,
            let transcription = root["transcription"] as? [String: Any],
            let terminology = transcription["terminology"] as? [String: Any] {
             let entries = (terminology["entries"] as? [[String: Any]] ?? [])
@@ -566,7 +593,12 @@ struct ConfigStore {
                 }
             }
         }
-        let config = try JSONDecoder().decode(AppConfig.self, from: data)
+        var config = try JSONDecoder().decode(AppConfig.self, from: data)
+        let storesTextReplacement = (root?["textReplacement"] as? [String: Any]) != nil
+        if !storesTextReplacement, let migrated = migratedTextReplacement() {
+            config.textReplacement = migrated
+        }
+        _ = try migrateLegacyOpenAIKey(&config.transcription)
         try save(config)
         return config
     }

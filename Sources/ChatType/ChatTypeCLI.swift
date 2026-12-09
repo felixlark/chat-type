@@ -15,7 +15,19 @@ enum ChatTypeCLI {
                 Foundation.exit(EXIT_FAILURE)
             }
         }
-        guard command == "process" || command == "contacts-report" || command == "quality-evaluate" || command == "polish-evaluate" || command == "streaming-evaluate" else { return false }
+        guard command == "process" || command == "contacts-report" || command == "quality-evaluate" || command == "polish-evaluate" || command == "streaming-evaluate" || command == "openai-realtime-evaluate" else { return false }
+        if command == "openai-realtime-evaluate" {
+            Task { @MainActor in
+                do {
+                    try await OpenAIRealtimeEvaluationCLI.run(arguments: Array(arguments.dropFirst(2)))
+                    Foundation.exit(EXIT_SUCCESS)
+                } catch {
+                    FileHandle.standardError.write(Data("Realtime evaluation failed: \(error.localizedDescription)\n".utf8))
+                    Foundation.exit(EXIT_FAILURE)
+                }
+            }
+            dispatchMain()
+        }
         if command == "streaming-evaluate" {
             Task { @MainActor in
                 do {

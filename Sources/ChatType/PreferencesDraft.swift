@@ -9,8 +9,11 @@ final class PreferencesDraft: ObservableObject {
     @Published var message = "选择完成后可直接按激活快捷键；正在处理的录音保持原路线。"
     @Published var isError = false
     @Published private(set) var isRecordingShortcut = false
+    @Published private(set) var isRecordingTextReplacementShortcut = false
     var onBeginShortcutCapture: () throws -> Void = {}
     var onEndShortcutCapture: () throws -> Void = {}
+    var onBeginTextReplacementShortcutCapture: () throws -> Void = {}
+    var onEndTextReplacementShortcutCapture: () throws -> Void = {}
     private var applied: AppConfig
     private let hasPolishCredential: @MainActor (TextPolishProviderID) -> Bool
 
@@ -30,6 +33,12 @@ final class PreferencesDraft: ObservableObject {
     var appliedChatGPTAuthPolishModel: String { applied.transcription.textPolish.chatGPTResponseModel }
     var activeShortcut: ActivationShortcut { ActivationShortcut(applied.transcription) }
     var shortcutHasChanges: Bool { ActivationShortcut(config.transcription) != activeShortcut }
+    var activeTextReplacementShortcut: TextReplacementShortcut {
+        applied.textReplacement.shortcut
+    }
+    var textReplacementShortcutHasChanges: Bool {
+        config.textReplacement.shortcut != activeTextReplacementShortcut
+    }
 
     func beginShortcutCapture() {
         do {
@@ -50,12 +59,33 @@ final class PreferencesDraft: ObservableObject {
         catch { message = error.localizedDescription; isError = true }
     }
 
+    func beginTextReplacementShortcutCapture() {
+        do {
+            try onBeginTextReplacementShortcutCapture()
+            isRecordingTextReplacementShortcut = true
+        } catch {
+            message = error.localizedDescription
+            isError = true
+        }
+    }
+
+    func endTextReplacementShortcutCapture(_ shortcut: TextReplacementShortcut? = nil) {
+        guard isRecordingTextReplacementShortcut else { return }
+        isRecordingTextReplacementShortcut = false
+        if let shortcut {
+            config.textReplacement.shortcut = shortcut
+        }
+        do { try onEndTextReplacementShortcutCapture() }
+        catch { message = error.localizedDescription; isError = true }
+    }
+
     func apply(includeShortcut: Bool = true, using save: (AppConfig) -> Result<Void, any Error>) -> Result<Void, any Error> {
         var candidate = config
         if !includeShortcut {
             candidate.transcription.hotkeyKeyCode = applied.transcription.hotkeyKeyCode
             candidate.transcription.hotkeyModifiers = applied.transcription.hotkeyModifiers
             candidate.transcription.hotkeyIsCustomized = applied.transcription.hotkeyIsCustomized
+            candidate.textReplacement = applied.textReplacement
         }
         let polish = config.transcription.textPolish
         let result: Result<Void, any Error>
@@ -64,6 +94,14 @@ final class PreferencesDraft: ObservableObject {
         } else if polish.isEnabled, [.qwenFlash, .glmFlash, .deepSeekFlash].contains(polish.provider),
                   !hasPolishCredential(polish.provider) {
             result = .failure(PolishCredentialRequired(provider: polish.provider))
+        } else if candidate.textReplacement.isEnabled,
+                  !candidate.textReplacement.shortcut.isValid {
+            result = .failure(TextReplacementShortcutInvalid())
+        } else if candidate.textReplacement.isEnabled,
+                  candidate.textReplacement.shortcut.conflicts(
+                    with: ActivationShortcut(candidate.transcription)
+                  ) {
+            result = .failure(TextReplacementShortcutConflict())
         } else {
             result = candidate != applied ? save(candidate) : .success(())
         }
@@ -93,5 +131,17 @@ private struct PolishCredentialRequired: LocalizedError {
 private struct MarkpipeASRKeyRequired: LocalizedError {
     var errorDescription: String? {
         "请先在 Account 保存 DeepSeek API Key；DeepSeek API 全流程当前尚未应用。"
+    }
+}
+
+private struct TextReplacementShortcutInvalid: LocalizedError {
+    var errorDescription: String? {
+        "Text Replacement 快捷键必须包含 Command、Option 或 Control。"
+    }
+}
+
+private struct TextReplacementShortcutConflict: LocalizedError {
+    var errorDescription: String? {
+        "Text Replacement 快捷键不能与当前 F5 快捷键相同。"
     }
 }

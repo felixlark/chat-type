@@ -61,6 +61,22 @@ extension PreferencesView {
                 Text("整段 WAV 发往 DeepSeek API。语音识别不接收提示词或热词字段；本地术语对齐仍会执行。识别和润色共用 Account 中保存的 DeepSeek API key，失败时不会自动切换。")
                     .font(SettingsTypography.detail).foregroundStyle(.secondary)
             } else {
+                HStack(alignment: .center, spacing: 12) {
+                    SettingsStatusPill(
+                        text: openAIKeySaved ? "Key 已保存" : "需要填写 Key",
+                        tone: openAIKeySaved ? .ready : .error
+                    )
+                    Text("Key 保存在 macOS Keychain；保存状态不代表端点请求已验证。")
+                        .font(SettingsTypography.detail)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    ServiceKeyButton(
+                        title: "OpenAI",
+                        text: $openAIKeyInput,
+                        saved: openAIKeySaved,
+                        save: saveOpenAIKey
+                    )
+                }
                 LabeledContent("转写端点") {
                     TextField("https://…", text: $draft.config.transcription.openAITranscriptionURL)
                         .textFieldStyle(.roundedBorder)
@@ -71,12 +87,7 @@ extension PreferencesView {
                         .textFieldStyle(.roundedBorder)
                         .labelsHidden()
                 }
-                LabeledContent("API Key 环境变量") {
-                    TextField("变量名", text: $draft.config.transcription.openAIAuthTokenEnv)
-                        .textFieldStyle(.roundedBorder)
-                        .labelsHidden()
-                }
-                Text("Advanced recovery uses your own API credentials and may incur usage charges. ChatGPT login credentials are never sent to this endpoint. No automatic provider switching.")
+                Text("OpenAI 官方端点按量计费；Key 与 ChatGPT 登录完全分离。环境变量 OPENAI_API_KEY 仅保留为自动化回退。启用实时预览时，录音会用同一 Key 同时发往 OpenAI Realtime（gpt-live-transcribe）；实时预览和最终识别可能分别计费。失败不会自动切换服务。")
                     .font(SettingsTypography.body)
                     .foregroundStyle(.secondary)
             }
@@ -120,6 +131,8 @@ extension PreferencesView {
                         .font(SettingsTypography.detail).foregroundStyle(.secondary)
                 }
             }
+
+            textReplacementQuickAddCard
 
             settingsCard(
                 title: "启动与权限",
@@ -170,6 +183,107 @@ extension PreferencesView {
                     }
                 }
             }
+        }
+    }
+
+    var textReplacementQuickAddCard: some View {
+        settingsCard(
+            title: "Text Replacement 快速添加",
+            subtitle: "选中文本后按独立快捷键，把短语加入 macOS 文本替换；不读取密码框，也不改动已有短语。"
+        ) {
+            Toggle("启用选中文本快速添加", isOn: $draft.config.textReplacement.isEnabled)
+                .accessibilityIdentifier("text-replacement-enabled")
+
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("当前快捷键")
+                        .font(SettingsTypography.detail)
+                        .foregroundStyle(.secondary)
+                    Text(
+                        draft.textReplacementShortcutHasChanges
+                            ? "待保存 · \(config.textReplacement.shortcut.display)"
+                            : draft.activeTextReplacementShortcut.display
+                    )
+                    .font(SettingsTypography.monoValue)
+                    .accessibilityIdentifier("text-replacement-shortcut-value")
+                }
+                Spacer()
+                Button("恢复默认") {
+                    draft.config.textReplacement.shortcut = .default
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                Button(draft.isRecordingTextReplacementShortcut ? "取消录入" : "录入快捷键") {
+                    if draft.isRecordingTextReplacementShortcut {
+                        draft.endTextReplacementShortcutCapture()
+                    } else {
+                        draft.beginTextReplacementShortcutCapture()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .tint(
+                    draft.isRecordingTextReplacementShortcut
+                        ? Color(nsColor: .secondaryLabelColor)
+                        : Color.accentColor
+                )
+                .accessibilityIdentifier("record-text-replacement-shortcut")
+            }
+
+            if draft.isRecordingTextReplacementShortcut {
+                Text("请按带 ⌘、⌥ 或 ⌃ 的组合键；Esc 取消。")
+                    .font(SettingsTypography.body)
+                    .foregroundStyle(.secondary)
+                    .background(
+                        ShortcutRecorder(
+                            onCapture: { captured in
+                                let candidate = TextReplacementShortcut(captured)
+                                let activation = ActivationShortcut(config.transcription)
+                                guard candidate.isValid else {
+                                    draft.endTextReplacementShortcutCapture()
+                                    draft.message = "快速添加快捷键必须包含 ⌘、⌥ 或 ⌃。"
+                                    draft.isError = true
+                                    return
+                                }
+                                guard !candidate.conflicts(with: activation) else {
+                                    draft.endTextReplacementShortcutCapture()
+                                    draft.message = "快速添加快捷键不能与 F5 相同。"
+                                    draft.isError = true
+                                    return
+                                }
+                                draft.endTextReplacementShortcutCapture(candidate)
+                            },
+                            onCancel: { draft.endTextReplacementShortcutCapture() }
+                        )
+                    )
+            }
+
+            HStack(alignment: .center, spacing: 10) {
+                SettingsStatusPill(
+                    text: textReplacement.isComponentAvailable ? "本机组件已就绪" : "组件未就绪",
+                    tone: textReplacement.isComponentAvailable ? .ready : .attention
+                )
+                Text(textReplacement.statusMessage)
+                    .font(SettingsTypography.detail)
+                    .foregroundStyle(textReplacement.statusIsError ? .red : .secondary)
+                    .lineLimit(2)
+                    .accessibilityIdentifier("text-replacement-runtime-status")
+                Spacer()
+                Button("重新检查") { textReplacement.refresh() }
+                    .buttonStyle(.bordered)
+            }
+
+            if !textReplacement.isComponentAvailable {
+                Text("需要本机 ~/Library/Application Support/wubi-phrase 短语组件。组件未就绪时不会注册快捷键，也不会写入系统文本替换库。")
+                    .font(SettingsTypography.detail)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+
+            Text("中文自动生成五笔码；英文、含空格或符号的文本会询问快捷码。写前备份，同码需确认后追加；快捷键与 F5 相互独立。")
+                .font(SettingsTypography.detail)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

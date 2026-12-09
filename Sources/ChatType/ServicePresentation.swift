@@ -72,6 +72,8 @@ struct WorkflowModelPresentation: Equatable, Sendable {
                 models.append("豆包实时")
             case .appleSpeech:
                 models.append("Apple 本机预览")
+            case .openAIRealtime:
+                models.append("OpenAI 实时预览")
             }
         }
 

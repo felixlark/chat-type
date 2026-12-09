@@ -26,6 +26,11 @@ final class AppCoordinator {
     ) -> any StatusMenuUpdating
     typealias PipelineFactory = @Sendable (TranscriptionConfig, any ChatGPTAuthProviding, TranscriptionAttemptPolicy) -> any DictationPreparing
     typealias LaunchAppContextProvider = @MainActor () -> LaunchAppContext?
+    typealias OpenAIRealtimePreviewFactory = @MainActor (
+        URL,
+        OpenAICompatibleCredentials,
+        TranscriptionConfig
+    ) -> any OpenAIRealtimePreviewControlling
 
     let configStore: ConfigStore
     let notifier: any NotificationDispatching
@@ -33,6 +38,7 @@ final class AppCoordinator {
     let liveTextInput: any LiveTextInputControlling
     let overlay: any OverlayControlling
     let authManager: any ChatGPTAuthProviding
+    let openAIAPIKeyStore: any OpenAIAPIKeyStoring
     let latencyRecorder: any LatencyRecording
     let historyRecorder: any TranscriptionHistoryRecording
     let recoveryRecorder: any RecoveryRecording
@@ -41,6 +47,8 @@ final class AppCoordinator {
     let statusMenuFactory: StatusMenuFactory
     let pipelineFactory: PipelineFactory
     let launchAppContextProvider: LaunchAppContextProvider
+    let openAIRealtimePreviewFactory: OpenAIRealtimePreviewFactory
+    let textReplacement: TextReplacementQuickAddController
     private let logger = Logger(
         subsystem: AppIdentity.loggingSubsystem,
         category: "Permissions"
@@ -71,6 +79,7 @@ final class AppCoordinator {
     private var pendingRetry: PendingRetry?
     private var activeProcessingAudio: RecordedAudio?
     private var liveDoubao: DoubaoLiveRecognition?
+    private var liveOpenAIRealtime: (any OpenAIRealtimePreviewControlling)?
     private var activeAttemptID: UUID?
     private var processingConfig: TranscriptionConfig?
     private var interruptedParentRecordID: UUID?
@@ -92,6 +101,9 @@ final class AppCoordinator {
         injector: any TextInjecting = TextInjector(),
         overlay: (any OverlayControlling)? = nil,
         authManager: any ChatGPTAuthProviding = ChatGPTAuthManager(),
+        openAIAPIKeyStore: any OpenAIAPIKeyStoring = KeychainOpenAIAPIKeyStore(),
+        openAIRealtimePreviewFactory: OpenAIRealtimePreviewFactory? = nil,
+        textReplacement: TextReplacementQuickAddController? = nil,
         latencyRecorder: any LatencyRecording = LatencyRecorder(),
         historyRecorder: any TranscriptionHistoryRecording = TranscriptionHistoryRecorder(),
         recoveryRecorder: (any RecoveryRecording)? = nil,
@@ -119,6 +131,11 @@ final class AppCoordinator {
         let resolvedOverlay = overlay ?? OverlayController()
         self.overlay = resolvedOverlay
         self.authManager = authManager
+        self.openAIAPIKeyStore = openAIAPIKeyStore
+        self.textReplacement = textReplacement ?? TextReplacementQuickAddController()
+        self.openAIRealtimePreviewFactory = openAIRealtimePreviewFactory ?? { url, credentials, config in
+            OpenAIRealtimePreview(fileURL: url, credentials: credentials, config: config)
+        }
         self.latencyRecorder = latencyRecorder
         self.historyRecorder = historyRecorder
         self.replayDecision = replayDecision
@@ -180,6 +197,7 @@ final class AppCoordinator {
             switch launchMode {
             case .normal, .settings:
                 config = try configStore.load()
+                textReplacement.apply(config.textReplacement)
                 try (recoveryRecorder as? RecoveryStore)?.recoverInterruptedRecordings()
                 recorder = recorderFactory(config.transcription)
 
@@ -269,6 +287,8 @@ final class AppCoordinator {
 
         liveDoubao?.cancel()
         liveDoubao = nil
+        liveOpenAIRealtime?.cancel()
+        liveOpenAIRealtime = nil
         recordingConfig = nil
         startRecordingTask?.cancel()
         startRecordingTask = nil
@@ -334,7 +354,11 @@ final class AppCoordinator {
                 let issues = RuntimePreflight.issues(
                     for: sessionConfig,
                     environment: ProcessInfo.processInfo.environment,
-                    authSnapshotProvider: { self.authManager.authSnapshot() }
+                    authSnapshotProvider: { self.authManager.authSnapshot() },
+                    openAIKeyAvailable: {
+                        OpenAICompatibleCredentials(keyStore: self.openAIAPIKeyStore)
+                            .isAvailable(config: sessionConfig.transcription)
+                    }
                 )
                 if let message = RuntimePreflight.summary(for: issues) {
                     logger.error("Runtime preflight blocked recording with \(issues.count, privacy: .public) issue(s): \(message, privacy: .public)")
@@ -393,6 +417,12 @@ final class AppCoordinator {
                             }
                         }
                         self.liveDoubao = DoubaoLiveRecognition(url: url, sessionAudit: sessionAudit)
+                    } else if previewSource == .openAIRealtime {
+                        self.liveOpenAIRealtime = self.openAIRealtimePreviewFactory(
+                            url,
+                            OpenAICompatibleCredentials(keyStore: self.openAIAPIKeyStore),
+                            sessionConfig.transcription
+                        )
                     }
                 }
                 logger.info("Recording session started successfully")
@@ -449,6 +479,8 @@ final class AppCoordinator {
                 }
             }
             liveDoubao = nil
+            liveOpenAIRealtime?.cancel()
+            liveOpenAIRealtime = nil
             recordingStartedAt = nil
             state = .processing
             statusMenu?.update(state: .processing, detail: "Processing")
@@ -473,6 +505,7 @@ final class AppCoordinator {
         } catch {
             liveTextInput.reset()
             liveDoubao?.cancel(); liveDoubao = nil
+            liveOpenAIRealtime?.cancel(); liveOpenAIRealtime = nil
             stopRecordingLevelUpdates()
             state = .idle
             activeSessionID = nil
@@ -507,8 +540,10 @@ final class AppCoordinator {
 
     private func savePreferences(_ newConfig: AppConfig) -> Result<Void, any Error> {
         do {
-            try hotkeyRegistration.replace(with: ActivationShortcut(newConfig.transcription)) {
-                try configStore.save(newConfig)
+            try textReplacement.replace(with: newConfig.textReplacement) {
+                try hotkeyRegistration.replace(with: ActivationShortcut(newConfig.transcription)) {
+                    try configStore.save(newConfig)
+                }
             }
             config = newConfig
             updateStatusMenuModels()
@@ -787,6 +822,12 @@ final class AppCoordinator {
                 self.hotkeyRegistration.suspend()
             }
             preferencesDraft?.onEndShortcutCapture = { [weak self] in try self?.hotkeyRegistration.resume() }
+            preferencesDraft?.onBeginTextReplacementShortcutCapture = { [weak self] in
+                self?.textReplacement.suspend()
+            }
+            preferencesDraft?.onEndTextReplacementShortcutCapture = { [weak self] in
+                self?.textReplacement.resume()
+            }
             // Separate production readers from the live recorder lock. Preserve
             // injected implementations and their data sources in tests/embedders.
             let recoveryReader: any RecoveryRecording = (recoveryRecorder as? RecoveryStore)
@@ -795,6 +836,8 @@ final class AppCoordinator {
                 config: config,
                 draft: preferencesDraft,
                 authManager: authManager,
+                textReplacement: textReplacement,
+                openAIKeyStore: openAIAPIKeyStore,
                 onSave: { [weak self] newConfig in
                     self?.savePreferences(newConfig) ?? .failure(CocoaError(.userCancelled))
                 },
@@ -827,6 +870,7 @@ final class AppCoordinator {
                 focusRecoveryHistory: focusRecoveryHistory,
                 onClose: { [weak self] in
                     self?.preferencesDraft?.endShortcutCapture()
+                    self?.preferencesDraft?.endTextReplacementShortcutCapture()
                     self?.statusMenu?.ensureVisible()
                 }
             )
@@ -1114,6 +1158,11 @@ final class AppCoordinator {
                     let text = await live.state.preview
                     guard self.state == .recording, self.activeSessionID == session else { return }
                     self.overlay.updateTranscriptPreview(text)
+                } else if let live = self.liveOpenAIRealtime {
+                    let session = self.activeSessionID
+                    let text = await live.currentPreview()
+                    guard self.state == .recording, self.activeSessionID == session else { return }
+                    self.overlay.updateTranscriptPreview(text)
                 } else { self.overlay.updateTranscriptPreview(recorder.liveTranscript) }
             }
         }
@@ -1123,6 +1172,7 @@ final class AppCoordinator {
         liveTextInput.reset()
         stopRecordingLevelUpdates()
         liveDoubao?.cancel(); liveDoubao = nil
+        liveOpenAIRealtime?.cancel(); liveOpenAIRealtime = nil
         let snapshot = recordingConfig ?? config
         let message = "麦克风输入已中断；已保存片段保留，云端处理已停止，未生成或粘贴完整结果。可在 History 明确重放已保存片段。"
         do {
@@ -1391,7 +1441,11 @@ final class AppCoordinator {
         let issues = RuntimePreflight.issues(
             for: config,
             environment: ProcessInfo.processInfo.environment,
-            authSnapshotProvider: { self.authManager.authSnapshot() }
+            authSnapshotProvider: { self.authManager.authSnapshot() },
+            openAIKeyAvailable: {
+                OpenAICompatibleCredentials(keyStore: self.openAIAPIKeyStore)
+                    .isAvailable(config: config.transcription)
+            }
         )
         if let detailOverride {
             statusMenu?.update(state: state, detail: detailOverride)

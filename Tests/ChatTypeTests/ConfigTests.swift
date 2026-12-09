@@ -15,6 +15,8 @@ func defaultConfigUsesDoubaoWithAccountRouteRetained() throws {
     #expect(config.transcription.feedbackSoundsEnabled == true)
     #expect(config.transcription.chatGPTURL == "https://chatgpt.com/backend-api/transcribe")
     #expect(config.injection.preserveClipboard == false)
+    #expect(config.textReplacement.isEnabled)
+    #expect(config.textReplacement.shortcut == .default)
 }
 
 @Test
@@ -173,6 +175,18 @@ func livePreviewProviderResolvesPerRecognitionRoute() {
     ) == .doubaoIME)
     #expect(LivePreviewProvider.appleSpeech.resolvedSource(
         for: .doubaoIME,
+        applePreviewAvailable: true
+    ) == nil)
+    #expect(LivePreviewProvider.automatic.resolvedSource(
+        for: .openAICompatible,
+        applePreviewAvailable: false
+    ) == .openAIRealtime)
+    #expect(LivePreviewProvider.openAIRealtime.resolvedSource(
+        for: .openAICompatible,
+        applePreviewAvailable: true
+    ) == .openAIRealtime)
+    #expect(LivePreviewProvider.openAIRealtime.resolvedSource(
+        for: .chatGPTManagedAuth,
         applePreviewAvailable: true
     ) == nil)
 }
