@@ -123,7 +123,7 @@ enum OpenAIRealtimeProtocol {
 enum OpenAIRealtimeEvent: Sendable, Equatable {
     case sessionCreated
     case sessionUpdated
-    case committed(itemID: String)
+    case committed(itemID: String, previousItemID: String?)
     case delta(itemID: String, text: String)
     case completed(itemID: String, transcript: String)
     case failed(itemID: String, message: String)
@@ -143,7 +143,10 @@ enum OpenAIRealtimeEvent: Sendable, Equatable {
             return .sessionUpdated
         case "input_audio_buffer.committed":
             guard let itemID = object["item_id"] as? String else { return .ignored }
-            return .committed(itemID: itemID)
+            return .committed(
+                itemID: itemID,
+                previousItemID: object["previous_item_id"] as? String
+            )
         case "conversation.item.input_audio_transcription.delta":
             guard let itemID = object["item_id"] as? String,
                   let delta = object["delta"] as? String else { return .ignored }
@@ -179,6 +182,9 @@ actor OpenAIRealtimePreviewState {
 
     func apply(_ event: OpenAIRealtimeEvent) {
         switch event {
+        case .committed(let itemID, let previousItemID):
+            ensureSegment(itemID, after: previousItemID)
+            rebuildPreview()
         case .delta(let itemID, let text):
             ensureSegment(itemID)
             segments[itemID, default: Segment()].delta += text
@@ -191,7 +197,7 @@ actor OpenAIRealtimePreviewState {
             rebuildPreview()
         case .failed(_, let message), .error(let message):
             if firstError == nil { firstError = message }
-        case .sessionCreated, .sessionUpdated, .committed, .ignored:
+        case .sessionCreated, .sessionUpdated, .ignored:
             break
         }
     }
@@ -208,10 +214,26 @@ actor OpenAIRealtimePreviewState {
         completedEvents
     }
 
-    private func ensureSegment(_ itemID: String) {
-        guard !itemID.isEmpty, segments[itemID] == nil else { return }
-        segmentOrder.append(itemID)
+    private func ensureSegment(_ itemID: String, after previousItemID: String? = nil) {
+        guard !itemID.isEmpty else { return }
+        if let existingIndex = segmentOrder.firstIndex(of: itemID) {
+            guard let previousItemID,
+                  let previousIndex = segmentOrder.firstIndex(of: previousItemID)
+            else { return }
+            let targetIndex = segmentOrder.index(after: previousIndex)
+            guard existingIndex != targetIndex else { return }
+            segmentOrder.remove(at: existingIndex)
+            let adjustedTarget = existingIndex < targetIndex ? targetIndex - 1 : targetIndex
+            segmentOrder.insert(itemID, at: adjustedTarget)
+            return
+        }
         segments[itemID] = Segment()
+        if let previousItemID,
+           let previousIndex = segmentOrder.firstIndex(of: previousItemID) {
+            segmentOrder.insert(itemID, at: segmentOrder.index(after: previousIndex))
+        } else {
+            segmentOrder.append(itemID)
+        }
     }
 
     private func rebuildPreview() {

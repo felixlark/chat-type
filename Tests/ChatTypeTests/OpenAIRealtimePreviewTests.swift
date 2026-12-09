@@ -36,6 +36,11 @@ func openAIRealtimeEventsDecodeDeltasAndCompletion() throws {
     ))
     #expect(completed == .completed(itemID: "item_1", transcript: "你好。"))
 
+    let committed = try OpenAIRealtimeEvent.parse(Data(
+        #"{"type":"input_audio_buffer.committed","item_id":"item_2","previous_item_id":"item_1"}"#.utf8
+    ))
+    #expect(committed == .committed(itemID: "item_2", previousItemID: "item_1"))
+
     let sessionUpdated = try OpenAIRealtimeEvent.parse(Data(#"{"type":"session.updated"}"#.utf8))
     #expect(sessionUpdated == .sessionUpdated)
 }
@@ -53,6 +58,16 @@ func openAIRealtimePreviewStateCombinesLiveSegments() async throws {
 
     await state.apply(.completed(itemID: "item_1", transcript: "你好。"))
     #expect(await state.preview() == "你好。\n世界")
+}
+
+@Test
+func openAIRealtimePreviewKeepsCommitOrderWhenCompletionsArriveOutOfOrder() async throws {
+    let state = OpenAIRealtimePreviewState()
+    await state.apply(.committed(itemID: "first", previousItemID: nil))
+    await state.apply(.committed(itemID: "second", previousItemID: "first"))
+    await state.apply(.completed(itemID: "second", transcript: "第二段"))
+    await state.apply(.completed(itemID: "first", transcript: "第一段"))
+    #expect(await state.preview() == "第一段\n第二段")
 }
 
 @Test
