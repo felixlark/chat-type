@@ -12,7 +12,8 @@ enum TranscriptionError: LocalizedError {
     case interruptedAudioInput(capturedSignalSeconds: Int, silentTailSeconds: Int)
     case transcriptionFailed(String)
     case invalidResponse
-    case missingAuthTokenEnv(String)
+    case missingOpenAIAPIKey
+    case invalidConfiguration(String)
     case retryableCloudflareChallenge(attempts: Int)
 
     var errorDescription: String? {
@@ -29,8 +30,10 @@ enum TranscriptionError: LocalizedError {
             return "ChatGPT 转写失败：\(message)"
         case .invalidResponse:
             return "ChatGPT 转写返回了空文本。"
-        case .missingAuthTokenEnv(let envName):
-            return "缺少转写 API key，请设置环境变量 \(envName)。"
+        case .missingOpenAIAPIKey:
+            return "缺少 OpenAI API Key。请打开 ChatType Settings，在 Account 中保存 Key，或选择其他识别服务。"
+        case .invalidConfiguration(let message):
+            return "识别服务配置无效：\(message)"
         case .retryableCloudflareChallenge(let attempts):
             return "ChatGPT 私有转写接口连续 \(attempts) 次返回 Cloudflare 403 challenge；这不是 ChatType 会话过期。录音已保留，可以点击 Retry 再试一次。"
         }
@@ -156,6 +159,7 @@ struct ChatGPTTranscriber: Sendable {
 
     let usesLocalSpeechForFiles: Bool
     let uploadMode: AudioUploadMode
+    let openAICompatibleCredentials: OpenAICompatibleCredentials
     let dataLoader: @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     init(
@@ -166,6 +170,7 @@ struct ChatGPTTranscriber: Sendable {
         cloudflareChallengeMaxAttempts: Int = 3,
         uploadMode: AudioUploadMode = .automatic,
         usesLocalSpeechForFiles: Bool = false,
+        openAICompatibleCredentials: OpenAICompatibleCredentials = .init(),
         dataLoader: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { request in
             try await URLSession.shared.data(for: request)
         }
@@ -177,6 +182,7 @@ struct ChatGPTTranscriber: Sendable {
         self.cloudflareChallengeMaxAttempts = max(1, cloudflareChallengeMaxAttempts)
         self.usesLocalSpeechForFiles = usesLocalSpeechForFiles
         self.uploadMode = uploadMode
+        self.openAICompatibleCredentials = openAICompatibleCredentials
         self.dataLoader = dataLoader
     }
 
@@ -415,31 +421,35 @@ struct ChatGPTTranscriber: Sendable {
     }
 
     private func transcribeViaOpenAICompatible(audioData: Data, prompt: String) async throws -> String {
-        guard let token = openAICompatibleAuthToken() else {
-            throw TranscriptionError.missingAuthTokenEnv(config.openAIAuthTokenEnv)
+        guard let token = try openAICompatibleCredentials.load(config: config) else {
+            throw TranscriptionError.missingOpenAIAPIKey
+        }
+        guard let endpoint = URL(string: config.openAITranscriptionURL),
+              endpoint.scheme == "https" || endpoint.scheme == "http" else {
+            throw TranscriptionError.invalidConfiguration("转写端点必须是完整的 HTTP(S) 地址。")
+        }
+        let model = config.openAIModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else {
+            throw TranscriptionError.invalidConfiguration("音频模型不能为空。")
         }
 
         let boundary = makeBoundary()
-        var request = URLRequest(url: URL(string: config.openAITranscriptionURL)!)
+        var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("ChatType/0.7 (macOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.httpBody = makeMultipartBody(
             boundary: boundary,
             audioData: audioData,
             extraFields: [
-                "model": config.openAIModel,
+                "model": model,
                 "prompt": prompt,
             ]
         )
 
-        return try await executeTranscriptionRequest(request, providerLabel: "OpenAI-compatible")
-    }
-
-    private func openAICompatibleAuthToken() -> String? {
-        let token = ProcessInfo.processInfo.environment[config.openAIAuthTokenEnv] ?? ""
-        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmedToken.isEmpty ? nil : trimmedToken
+        return try await executeTranscriptionRequest(request, providerLabel: "OpenAI API")
     }
 
     private func executeTranscriptionRequest(_ request: URLRequest, providerLabel: String) async throws -> String {

@@ -39,6 +39,7 @@ struct PreferencesView: View {
     @StateObject var providers: SettingsResource<SettingsProviderEnvironment>
     @StateObject var usage: SettingsResource<SettingsPolishUsage>
     @StateObject var historyWorkspace: HistoryWorkspaceModel
+    @ObservedObject var textReplacement: TextReplacementQuickAddController
     var authSnapshot: ChatGPTAuthSnapshot {
         get { providers.value.auth }
         nonmutating set { let value = newValue; providers.update { var copy = $0; copy.auth = value; return copy } }
@@ -70,6 +71,12 @@ struct PreferencesView: View {
     let qwenKeyStore: any QwenKeyStoring
     let glmKeyStore: any GLMKeyStoring
     let markpipeKeyStore: any MarkpipeKeyStoring
+    @State var openAIKeyInput = ""
+    var openAIKeySaved: Bool {
+        get { providers.value.openAIKeySaved }
+        nonmutating set { let value = newValue; providers.update { var copy = $0; copy.openAIKeySaved = value; return copy } }
+    }
+    let openAIKeyStore: any OpenAIAPIKeyStoring
     @State var textPolishMessage: String?
     @State var textPolishMessageIsError = false
     let authManager: ChatGPTAuthManager
@@ -87,6 +94,8 @@ struct PreferencesView: View {
         initialConfig: AppConfig,
         draft: PreferencesDraft? = nil,
         authManager: ChatGPTAuthManager,
+        textReplacement: TextReplacementQuickAddController,
+        openAIKeyStore: any OpenAIAPIKeyStoring = KeychainOpenAIAPIKeyStore(),
         onSave: @escaping (AppConfig) -> Result<Void, any Error>,
         onImportAppleContactRemarks: @escaping () async -> Result<TerminologyImportResult, any Error>,
         onImportWeixinRemarks: @escaping () async -> Result<TerminologyImportResult, any Error>,
@@ -104,11 +113,13 @@ struct PreferencesView: View {
         self.qwenKeyStore = qwenKeyStore
         self.glmKeyStore = glmKeyStore
         self.markpipeKeyStore = markpipeKeyStore
+        self.openAIKeyStore = openAIKeyStore
+        _textReplacement = ObservedObject(wrappedValue: textReplacement)
         _draft = ObservedObject(wrappedValue: draft ?? PreferencesDraft(config: initialConfig))
         _providers = StateObject(wrappedValue: SettingsResource(SettingsProviderEnvironment()) {
             SettingsProviderEnvironment(auth: authManager.authSnapshot(), browser: authManager.browserBridgeSnapshot(),
                 qwenKeySaved: qwenKeyStore.contains(), glmKeySaved: glmKeyStore.contains(),
-                markpipeKeySaved: markpipeKeyStore.contains(),
+                markpipeKeySaved: markpipeKeyStore.contains(), openAIKeySaved: openAIKeyStore.contains(),
                 doubaoInstalled: SettingsProviderEnvironment.doubaoIsInstalled(), checked: true)
         })
         _usage = StateObject(wrappedValue: SettingsResource(SettingsPolishUsage()) { try SettingsPolishUsage.read() })
@@ -135,7 +146,8 @@ struct PreferencesView: View {
         RuntimePreflight.issues(
             for: config,
             environment: ProcessInfo.processInfo.environment,
-            authSnapshotProvider: { authSnapshot }
+            authSnapshotProvider: { authSnapshot },
+            openAIKeyAvailable: { openAIKeySaved }
         )
     }
 
@@ -239,9 +251,16 @@ struct PreferencesView: View {
         .onAppear { providers.refresh(); if selectedSection == .recovery { historyWorkspace.activate() } }
         .onChange(of: selectedSection) { section in
             draft.endShortcutCapture()
+            draft.endTextReplacementShortcutCapture()
             if section == .recovery { historyWorkspace.activate() }
         }
-        .onDisappear { draft.endShortcutCapture(); providers.cancel(); usage.cancel(); historyWorkspace.cancel() }
+        .onDisappear {
+            draft.endShortcutCapture()
+            draft.endTextReplacementShortcutCapture()
+            providers.cancel()
+            usage.cancel()
+            historyWorkspace.cancel()
+        }
     }
 
     var sidebar: some View {
@@ -367,7 +386,7 @@ struct PreferencesView: View {
             .controlSize(.large)
             .frame(minHeight: 36)
             .keyboardShortcut(.defaultAction)
-            .disabled(draft.isRecordingShortcut)
+            .disabled(draft.isRecordingShortcut || draft.isRecordingTextReplacementShortcut)
         }
         .padding(.horizontal, 32)
         .padding(.vertical, 16)

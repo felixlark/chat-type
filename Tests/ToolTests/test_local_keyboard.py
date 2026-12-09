@@ -21,7 +21,11 @@ class LocalKeyboardTests(unittest.TestCase):
                 "version": 1, "policy": "doubao-fn-chattype-f5", "karabinerProfile": "Default profile",
             }))
             config_path = directory / "config.json"
-            original_config = {"transcription": {"hotkeyKeyCode": 96, "provider": "chatGPTManagedAuth", "hintTerms": ["keep"]}, "injection": {"preserveClipboard": True}}
+            original_config = {
+                "transcription": {"hotkeyKeyCode": 96, "provider": "chatGPTManagedAuth", "hintTerms": ["keep"]},
+                "injection": {"preserveClipboard": True},
+                "textReplacement": {"isEnabled": True, "shortcut": {"keyCode": 50, "modifiers": 768}},
+            }
             config_path.write_text(json.dumps(original_config))
             karabiner_path = home / ".config/karabiner/karabiner.json"
             karabiner_path.parent.mkdir(parents=True)

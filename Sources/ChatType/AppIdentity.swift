@@ -17,6 +17,7 @@ struct AppIdentity: Equatable, Sendable {
     let glmService: String
     let qwenService: String
     let markpipeService: String
+    var openAIAPIKeyService: String { chatGPTSessionService + ".openai" }
 
     enum IdentityError: Error { case incompleteServices }
 

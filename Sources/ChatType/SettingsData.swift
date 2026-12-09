@@ -81,6 +81,7 @@ struct SettingsProviderEnvironment: Sendable {
     var qwenKeySaved = false
     var glmKeySaved = false
     var markpipeKeySaved = false
+    var openAIKeySaved = false
     var doubaoInstalled = false
     var checked = false
 

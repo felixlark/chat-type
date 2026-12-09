@@ -31,7 +31,11 @@ struct ProcessingStage: Identifiable, Equatable {
         let deepSeek = config.provider == .deepSeek
         let deepSeekASRReady = !deepSeek || deepSeekReady
         let previewSource = config.livePreviewEnabled
-            ? config.livePreviewProvider.resolvedSource(for: config.provider, applePreviewAvailable: localPreviewSupported)
+            ? config.livePreviewProvider.resolvedSource(
+                for: config.provider,
+                applePreviewAvailable: localPreviewSupported,
+                openAIEndpoint: config.openAITranscriptionURL
+            )
             : nil
         let previewCaption: String
         switch previewSource {
@@ -39,12 +43,14 @@ struct ProcessingStage: Identifiable, Equatable {
             previewCaption = "豆包实时"
         case .appleSpeech:
             previewCaption = "Apple 本机"
+        case .openAIRealtime:
+            previewCaption = "OpenAI 实时"
         case nil:
             previewCaption = "仅录音"
         }
         return [
             Self(id: 0, title: "录音", icon: "mic", caption: previewCaption, input: "Microphone audio after F5",
-                 service: previewSource == .appleSpeech ? "This Mac · Apple SpeechAnalyzer" : previewSource == .doubaoIME ? "Doubao live · frontier-audio-ime-ws.doubao.com" : "This Mac · audio recorder",
+                 service: previewSource == .appleSpeech ? "This Mac · Apple SpeechAnalyzer" : previewSource == .doubaoIME ? "Doubao live · frontier-audio-ime-ws.doubao.com" : previewSource == .openAIRealtime ? "OpenAI Realtime · api.openai.com · gpt-live-transcribe" : "This Mac · audio recorder",
                  output: previewSource == nil ? "Complete audio recording" : "Complete audio recording + live draft preview",
                  detail: "F5 stops and submits the recording. Escape or × cancels. Live preview is provisional; the complete audio supplies final recognition. Choosing Doubao preview sends recording audio to Doubao even when final recognition uses another service."),
             Self(id: 1, title: "识别", icon: "waveform", caption: config.provider.modelLabel(config: config), input: deepSeek ? "Complete audio recording" : "Complete audio recording + recognition hints",
@@ -195,7 +201,8 @@ struct ProcessingFlowView<RecognitionOptions: View, PolishOptions: View, TermsOp
                     .fixedSize(horizontal: false, vertical: true)
                 let previewSource = config.livePreviewProvider.resolvedSource(
                     for: config.provider,
-                    applePreviewAvailable: LocalSpeechPreviewAvailability.isAvailable
+                    applePreviewAvailable: LocalSpeechPreviewAvailability.isAvailable,
+                    openAIEndpoint: config.openAITranscriptionURL
                 )
                 if previewSource == nil {
                     Text("当前组合没有可用预览；录音与最终识别仍会继续。")
@@ -205,6 +212,10 @@ struct ProcessingFlowView<RecognitionOptions: View, PolishOptions: View, TermsOp
                     Text("录音音频会同时发往豆包实时接口；最终转写仍由当前识别服务处理。")
                         .font(SettingsTypography.detail)
                         .foregroundStyle(.orange)
+                } else if previewSource == .openAIRealtime {
+                    Text("录音音频会用同一 OpenAI Key 发往 Realtime 预览；最终转写仍使用上方文件模型，可能分别计费。")
+                        .font(SettingsTypography.detail)
+                        .foregroundStyle(.secondary)
                 }
             }
             Toggle("录音开始/结束提示音", isOn: $config.feedbackSoundsEnabled)

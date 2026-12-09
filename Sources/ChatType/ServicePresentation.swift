@@ -65,13 +65,16 @@ struct WorkflowModelPresentation: Equatable, Sendable {
         if config.livePreviewEnabled,
            let preview = config.livePreviewProvider.resolvedSource(
                for: config.provider,
-               applePreviewAvailable: applePreviewAvailable
+               applePreviewAvailable: applePreviewAvailable,
+               openAIEndpoint: config.openAITranscriptionURL
            ) {
             switch preview {
             case .doubaoIME:
                 models.append("豆包实时")
             case .appleSpeech:
                 models.append("Apple 本机预览")
+            case .openAIRealtime:
+                models.append("OpenAI 实时预览")
             }
         }
 

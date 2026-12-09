@@ -15,6 +15,8 @@ func defaultConfigUsesDoubaoWithAccountRouteRetained() throws {
     #expect(config.transcription.feedbackSoundsEnabled == true)
     #expect(config.transcription.chatGPTURL == "https://chatgpt.com/backend-api/transcribe")
     #expect(config.injection.preserveClipboard == false)
+    #expect(config.textReplacement.isEnabled)
+    #expect(config.textReplacement.shortcut == .default)
 }
 
 @Test
@@ -161,19 +163,43 @@ func configRoundTripPreservesFeedbackSoundSetting() throws {
 func livePreviewProviderResolvesPerRecognitionRoute() {
     #expect(LivePreviewProvider.automatic.resolvedSource(
         for: .doubaoIME,
-        applePreviewAvailable: true
+        applePreviewAvailable: true,
+        openAIEndpoint: "https://api.openai.com/v1/audio/transcriptions"
     ) == .doubaoIME)
     #expect(LivePreviewProvider.automatic.resolvedSource(
         for: .chatGPTManagedAuth,
-        applePreviewAvailable: true
+        applePreviewAvailable: true,
+        openAIEndpoint: "https://api.openai.com/v1/audio/transcriptions"
     ) == .appleSpeech)
     #expect(LivePreviewProvider.doubaoIME.resolvedSource(
         for: .chatGPTManagedAuth,
-        applePreviewAvailable: false
+        applePreviewAvailable: false,
+        openAIEndpoint: "https://api.openai.com/v1/audio/transcriptions"
     ) == .doubaoIME)
     #expect(LivePreviewProvider.appleSpeech.resolvedSource(
         for: .doubaoIME,
-        applePreviewAvailable: true
+        applePreviewAvailable: true,
+        openAIEndpoint: "https://api.openai.com/v1/audio/transcriptions"
+    ) == nil)
+    #expect(LivePreviewProvider.automatic.resolvedSource(
+        for: .openAICompatible,
+        applePreviewAvailable: false,
+        openAIEndpoint: "https://api.openai.com/v1/audio/transcriptions"
+    ) == .openAIRealtime)
+    #expect(LivePreviewProvider.automatic.resolvedSource(
+        for: .openAICompatible,
+        applePreviewAvailable: false,
+        openAIEndpoint: "https://compatible.example/v1/audio/transcriptions"
+    ) == nil)
+    #expect(LivePreviewProvider.openAIRealtime.resolvedSource(
+        for: .openAICompatible,
+        applePreviewAvailable: true,
+        openAIEndpoint: "https://compatible.example/v1/audio/transcriptions"
+    ) == .openAIRealtime)
+    #expect(LivePreviewProvider.openAIRealtime.resolvedSource(
+        for: .chatGPTManagedAuth,
+        applePreviewAvailable: true,
+        openAIEndpoint: "https://api.openai.com/v1/audio/transcriptions"
     ) == nil)
 }
 

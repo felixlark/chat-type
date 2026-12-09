@@ -4,7 +4,7 @@ enum RuntimePreflightIssue: Equatable, Sendable {
     case chatGPTLoginRequired
     case chatGPTSessionExpired
     case chatGPTSessionUnavailable(String)
-    case missingTranscriptionAuthToken(String)
+    case missingOpenAIAPIKey
 
     var message: String {
         switch self {
@@ -14,8 +14,8 @@ enum RuntimePreflightIssue: Equatable, Sendable {
             return "ChatType saved a ChatGPT session, but it has expired. Refresh or sign in again."
         case .chatGPTSessionUnavailable(let detail):
             return detail
-        case .missingTranscriptionAuthToken(let envName):
-            return "Set environment variable \(envName) before recording."
+        case .missingOpenAIAPIKey:
+            return "OpenAI API is selected, but no API key is available. Save it in Settings > Account, or choose another recognition service."
         }
     }
 }
@@ -24,7 +24,8 @@ enum RuntimePreflight {
     static func issues(
         for config: AppConfig,
         environment: [String: String],
-        authSnapshotProvider: (() -> ChatGPTAuthSnapshot)? = nil
+        authSnapshotProvider: (() -> ChatGPTAuthSnapshot)? = nil,
+        openAIKeyAvailable: () -> Bool = { false }
     ) -> [RuntimePreflightIssue] {
         var issues: [RuntimePreflightIssue] = []
         let provider = authSnapshotProvider ?? defaultAuthSnapshotProvider
@@ -37,8 +38,8 @@ enum RuntimePreflight {
         if config.transcription.provider == .openAICompatible {
             let envName = normalizedEnvName(config.transcription.openAIAuthTokenEnv)
             let token = environment[envName]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if token.isEmpty {
-                issues.append(.missingTranscriptionAuthToken(envName))
+            if token.isEmpty, !openAIKeyAvailable() {
+                issues.append(.missingOpenAIAPIKey)
             }
         }
 

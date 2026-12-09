@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.7.3 (160)
 
+- Formally integrated the Text Replacement quick-add workflow from ChatType #34, including DockSwitch shortcut migration, independent shortcut registration, Wubi encoding, duplicate/collision checks, backup-first append and input-source refresh.
+- Formally integrated the OpenAI API key and OpenAI Realtime live-preview routes from the installed 0.7.2 (159) feature set into the reproducible mainline. OpenAI keys now use their own Keychain entry; legacy environment-value mistakes migrate out of config and are redacted in History.
+- Kept ChatGPT, Doubao and DeepSeek recognition routes and the existing text-polish selections unchanged. Realtime preview and final transcription remain separate requests and may be billed separately.
 - Restored standard App, Edit and Window menus so native text fields support Select All, Cut, Copy and Paste across Settings, vocabulary, History search and Text Replacement prompts. The owner's Control-key editing shortcuts also route to the same native text actions.
 - Hardened paste delivery with exact empty-composer placeholder receipts, a complete synthetic Command-V event sequence, and explicit delivered/unchanged/ambiguous outcomes. Focus loss or any other uncertainty remains ambiguous; ambiguous output is never resent or reported as pasted, while definitely unchanged output remains in the clipboard.
 - Reused the verified paste path for one-shot injection by capturing the current Accessibility text target at output time.
