@@ -171,7 +171,7 @@ The reusable settings card contains a semibold section title and vertically stac
 
 ### Inputs / Fields
 
-Native TextField, SecureField, Picker and Toggle remain the form vocabulary. Every editable text field uses native rounded-border styling. The app installs standard App, Edit and Window menus so Select All, Cut, Copy and Paste travel through the responder chain; Control-key aliases are limited to editable text controls. Secure key entry places Save Key and key-storage state next to the field; this state is separate from request availability and configuration save status. Explanations wrap where the source explicitly requests it. No custom focus ring or validation animation is defined.
+Native TextField, SecureField, Picker and Toggle remain the form vocabulary. Visual shells may group a field, but they do not replace the field editor. The app installs standard App, Edit and Window menus so Select All, Cut, Copy and Paste travel through the responder chain; Control-key aliases are limited to editable text controls. Secure key entry places Save Key and key-storage state next to the field; this state is separate from request availability and configuration save status. Explanations wrap where the source explicitly requests it. No custom focus ring or validation animation is defined.
 
 ### Navigation
 

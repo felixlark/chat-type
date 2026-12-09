@@ -2,7 +2,7 @@ import Foundation
 import Testing
 
 @Test
-func settingsEditableFieldsUseNativeRoundedBorderStyle() throws {
+func settingsEditableFieldsUseANativeTextFieldStyle() throws {
     let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
         .deletingLastPathComponent()
@@ -26,8 +26,9 @@ func settingsEditableFieldsUseNativeRoundedBorderStyle() throws {
             let chainEnd = min(index + 6, lines.count)
             let chain = lines[index..<chainEnd].joined(separator: "\n")
             #expect(
-                chain.contains(".textFieldStyle(.roundedBorder)"),
-                "\(relativePath):\(index + 1) must use the native rounded-border text field style"
+                chain.contains(".textFieldStyle(.roundedBorder)")
+                    || chain.contains(".textFieldStyle(.plain)"),
+                "\(relativePath):\(index + 1) must use a native text field style"
             )
         }
     }
