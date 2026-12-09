@@ -34,8 +34,11 @@ extension PreferencesView {
                 }
             } else {
                 TextField("转写端点", text: $draft.config.transcription.openAITranscriptionURL)
+                    .textFieldStyle(.roundedBorder)
                 TextField("音频模型", text: $draft.config.transcription.openAIModel)
+                    .textFieldStyle(.roundedBorder)
                 TextField("API Key 环境变量", text: $draft.config.transcription.openAIAuthTokenEnv)
+                    .textFieldStyle(.roundedBorder)
                 Text("Advanced recovery uses your own API credentials and may incur usage charges. ChatGPT login credentials are never sent to this endpoint. No automatic provider switching.")
                     .font(SettingsTypography.body)
                     .foregroundStyle(.secondary)

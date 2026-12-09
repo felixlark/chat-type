@@ -317,20 +317,12 @@ struct HistoryWorkspaceView: View {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
                     TextField("搜索文字、应用或日期", text: $model.query)
-                        .textFieldStyle(.plain)
+                        .textFieldStyle(.roundedBorder)
                         .font(.system(size: 13.5))
                         .onChange(of: model.query) { _ in
                             model.reconcileSelection()
                         }
                 }
-                .padding(.horizontal, 11)
-                .frame(height: 38)
-                .background(Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 1)
-                )
 
                 HStack(spacing: 3) {
                     ForEach(HistoryFilter.allCases) { filter in
