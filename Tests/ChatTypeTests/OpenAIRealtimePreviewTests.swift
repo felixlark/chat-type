@@ -153,6 +153,37 @@ func openAIRealtimePreviewStreamsAndPublishesTranscript() async throws {
     #expect(sentTypes.filter { $0 == "input_audio_buffer.commit" }.count >= 2)
 }
 
+@Test @MainActor
+func openAIRealtimePreviewFinishDrainsTrailingAudio() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try makeGrowingWAV(seconds: 1.4, sampleValue: 1_000).write(to: url)
+
+    let socket = FakeOpenAIRealtimeSocket()
+    let preview = OpenAIRealtimePreview(
+        fileURL: url,
+        credentials: OpenAICompatibleCredentials(
+            keyStore: TestOpenAIAPIKeyStore("synthetic-key"),
+            environment: [:]
+        ),
+        config: TranscriptionConfig(),
+        socketFactory: { _ in socket }
+    )
+
+    await waitUntil(timeout: 10) {
+        await socket.sentTypesSnapshot()
+            .filter { $0 == "input_audio_buffer.append" }.count >= 14
+    }
+    await preview.requestFinish()
+    await waitUntil(timeout: 10) { await preview.isFinished() }
+
+    let sentTypes = await socket.sentTypesSnapshot()
+    #expect(sentTypes.contains("input_audio_buffer.commit"))
+    #expect(await preview.state.completedCount() == 1)
+    #expect(await preview.state.preview() == "你好")
+    preview.cancel()
+}
+
 private actor FakeOpenAIRealtimeSocket: OpenAIRealtimeSocket {
     private var queue = [Data(#"{"type":"session.created"}"#.utf8)]
     private var sentTypes: [String] = []

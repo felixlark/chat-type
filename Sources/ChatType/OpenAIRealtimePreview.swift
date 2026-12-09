@@ -175,6 +175,7 @@ actor OpenAIRealtimePreviewState {
     private var segments: [String: Segment] = [:]
     private var previewText = ""
     private var firstError: String?
+    private var completedEvents = 0
 
     func apply(_ event: OpenAIRealtimeEvent) {
         switch event {
@@ -186,6 +187,7 @@ actor OpenAIRealtimePreviewState {
             ensureSegment(itemID)
             segments[itemID, default: Segment()].finalText = transcript
             segments[itemID, default: Segment()].delta = ""
+            completedEvents += 1
             rebuildPreview()
         case .failed(_, let message), .error(let message):
             if firstError == nil { firstError = message }
@@ -200,6 +202,10 @@ actor OpenAIRealtimePreviewState {
 
     func error() -> String? {
         firstError
+    }
+
+    func completedCount() -> Int {
+        completedEvents
     }
 
     private func ensureSegment(_ itemID: String) {
@@ -299,6 +305,7 @@ final class OpenAIRealtimeGrowingPCM {
 @MainActor
 final class OpenAIRealtimePreview: OpenAIRealtimePreviewControlling {
     let state: OpenAIRealtimePreviewState
+    private let control: OpenAIRealtimeControl
     private let task: Task<Void, Never>
     nonisolated private static let logger = Logger(
         subsystem: AppIdentity.loggingSubsystem,
@@ -314,7 +321,9 @@ final class OpenAIRealtimePreview: OpenAIRealtimePreviewControlling {
         }
     ) {
         let state = OpenAIRealtimePreviewState()
+        let control = OpenAIRealtimeControl()
         self.state = state
+        self.control = control
         task = Task.detached(priority: .userInitiated) {
             do {
                 guard let key = try credentials.load(config: config) else {
@@ -327,7 +336,8 @@ final class OpenAIRealtimePreview: OpenAIRealtimePreviewControlling {
                         fileURL: fileURL,
                         config: config,
                         socket: socket,
-                        state: state
+                        state: state,
+                        control: control
                     )
                 } onCancel: {
                     socket.close()
@@ -349,6 +359,14 @@ final class OpenAIRealtimePreview: OpenAIRealtimePreviewControlling {
         await state.preview()
     }
 
+    func requestFinish() async {
+        await control.requestFinish()
+    }
+
+    func isFinished() async -> Bool {
+        await control.isFinished()
+    }
+
     deinit {
         task.cancel()
     }
@@ -357,7 +375,8 @@ final class OpenAIRealtimePreview: OpenAIRealtimePreviewControlling {
         fileURL: URL,
         config: TranscriptionConfig,
         socket: any OpenAIRealtimeSocket,
-        state: OpenAIRealtimePreviewState
+        state: OpenAIRealtimePreviewState,
+        control: OpenAIRealtimeControl
     ) async throws {
         try await waitForSessionEvents(socket: socket, state: state)
         try await socket.send(OpenAIRealtimeProtocol.sessionUpdate(config: config))
@@ -405,8 +424,27 @@ final class OpenAIRealtimePreview: OpenAIRealtimePreviewControlling {
                 }
             }
             guard let chunk = try reader?.next() else {
-                try await Task.sleep(for: .milliseconds(50))
-                continue
+                guard await control.isFinishRequested() else {
+                    try await Task.sleep(for: .milliseconds(50))
+                    continue
+                }
+                if speechSeen {
+                    let completedBeforeCommit = await state.completedCount()
+                    try await socket.send(OpenAIRealtimeProtocol.commit())
+                    while true {
+                        try Task.checkCancellation()
+                        if let error = await state.error() {
+                            throw OpenAIRealtimeError.protocolEvent(error)
+                        }
+                        if await state.completedCount() > completedBeforeCommit {
+                            await control.markFinished()
+                            return
+                        }
+                        try await Task.sleep(for: .milliseconds(50))
+                    }
+                }
+                await control.markFinished()
+                return
             }
 
             try await socket.send(OpenAIRealtimeProtocol.append(audio: chunk))
@@ -469,5 +507,26 @@ enum OpenAIRealtimeAudioSignal {
         guard count > 0 else { return false }
         let rms = sqrt(sum / Double(count)) / 32_768.0
         return rms >= 0.006
+    }
+}
+
+private actor OpenAIRealtimeControl {
+    private var finishRequested = false
+    private var finished = false
+
+    func requestFinish() {
+        finishRequested = true
+    }
+
+    func isFinishRequested() -> Bool {
+        finishRequested
+    }
+
+    func markFinished() {
+        finished = true
+    }
+
+    func isFinished() -> Bool {
+        finished
     }
 }

@@ -132,6 +132,7 @@ enum OpenAIRealtimeEvaluationCLI {
 
         var previewText = ""
         var firstPreviewMs: Int?
+        var finishRequested = false
         let deadline = options.timeoutSeconds.map { Date().addingTimeInterval($0) }
         while true {
             try Task.checkCancellation()
@@ -148,8 +149,14 @@ enum OpenAIRealtimeEvaluationCLI {
             if let writerError = progressSnapshot.writerError {
                 throw EvaluationError.failed(writerError)
             }
-            if progressSnapshot.audioFinished,
-               !previewText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if progressSnapshot.audioFinished, !finishRequested {
+                await preview.requestFinish()
+                finishRequested = true
+            }
+            if finishRequested, await preview.isFinished() {
+                guard !previewText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw EvaluationError.failed("完整音频没有产生实时预听文本")
+                }
                 break
             }
             if let deadline, Date() >= deadline {
