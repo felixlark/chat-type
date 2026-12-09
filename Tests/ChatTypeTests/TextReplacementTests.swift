@@ -345,6 +345,27 @@ import Testing
     ))
 }
 
+@Test @MainActor func unchangedRuntimeResolvedConfigDoesNotBlockRecording() {
+    var config = AppConfig()
+    let conflicting = TextReplacementShortcut(
+        keyCode: config.transcription.hotkeyKeyCode,
+        modifiers: config.transcription.hotkeyModifiers
+    )
+    config.textReplacement = TextReplacementConfig(isEnabled: true, shortcut: conflicting)
+    let draft = PreferencesDraft(config: config)
+    var saveCalled = false
+
+    let result = draft.apply(using: { _ in
+        saveCalled = true
+        return .success(())
+    })
+
+    if case .failure(let error) = result {
+        Issue.record("Unchanged runtime-resolved config must not block recording: \(error)")
+    }
+    #expect(!saveCalled)
+}
+
 private struct LegacyShortcutFixture: Encodable {
     let keyCode: UInt32
     let modifiers: UInt32

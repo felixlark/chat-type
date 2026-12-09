@@ -87,6 +87,7 @@ final class PreferencesDraft: ObservableObject {
             candidate.transcription.hotkeyIsCustomized = applied.transcription.hotkeyIsCustomized
             candidate.textReplacement = applied.textReplacement
         }
+        let hasChanges = candidate != applied
         let polish = config.transcription.textPolish
         let result: Result<Void, any Error>
         if config.transcription.provider == .deepSeek, !hasPolishCredential(.deepSeekFlash) {
@@ -94,16 +95,18 @@ final class PreferencesDraft: ObservableObject {
         } else if polish.isEnabled, [.qwenFlash, .glmFlash, .deepSeekFlash].contains(polish.provider),
                   !hasPolishCredential(polish.provider) {
             result = .failure(PolishCredentialRequired(provider: polish.provider))
-        } else if candidate.textReplacement.isEnabled,
+        } else if hasChanges,
+                  candidate.textReplacement.isEnabled,
                   !candidate.textReplacement.shortcut.isValid {
             result = .failure(TextReplacementShortcutInvalid())
-        } else if candidate.textReplacement.isEnabled,
+        } else if hasChanges,
+                  candidate.textReplacement.isEnabled,
                   candidate.textReplacement.shortcut.conflicts(
                     with: ActivationShortcut(candidate.transcription)
                   ) {
             result = .failure(TextReplacementShortcutConflict())
         } else {
-            result = candidate != applied ? save(candidate) : .success(())
+            result = hasChanges ? save(candidate) : .success(())
         }
         switch result {
         case .success:

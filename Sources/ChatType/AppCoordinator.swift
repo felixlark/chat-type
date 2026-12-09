@@ -203,9 +203,8 @@ final class AppCoordinator {
 
                 let activation = ActivationShortcut(config.transcription)
                 try hotkeyRegistration.replace(with: activation, persist: {})
-                textReplacement.apply(
-                    config.textReplacement.resolvingActivationConflict(with: activation)
-                )
+                config.textReplacement = config.textReplacement.resolvingActivationConflict(with: activation)
+                textReplacement.apply(config.textReplacement)
                 notifier.ensureAuthorization()
                 installStatusMenuIfNeeded()
                 refreshReadyState()
