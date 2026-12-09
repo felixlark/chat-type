@@ -6,6 +6,12 @@
 - Hardened paste delivery with exact empty-composer placeholder receipts, a complete synthetic Command-V event sequence, and explicit delivered/unchanged/ambiguous outcomes. Focus loss or any other uncertainty remains ambiguous; ambiguous output is never resent or reported as pasted, while definitely unchanged output remains in the clipboard.
 - Reused the verified paste path for one-shot injection by capturing the current Accessibility text target at output time.
 
+## 0.6.0 (157)
+
+- Rebuilt the Settings type scale for legibility: 34pt page titles, 22pt section titles, 18pt row titles, 16pt body text and 15pt supporting copy, with larger controls and row heights based on the current Apple HIG and the iOS/macOS 27 design refinements.
+- Constrained the settings page to a 980pt readable column, widened the sidebar and enlarged History, Workflow and terminology content without changing their native structure.
+- Moved save actions and save status into a fixed top action bar so critical controls remain visible and follow the macOS guidance to avoid critical bottom-of-window controls.
+
 ## 0.6.0 (155)
 
 - Select the newly appended History attempt after “按当前流程重跑” or Retry, so a newer successful result cannot remain hidden behind an older failed attempt.
