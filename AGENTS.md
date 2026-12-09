@@ -9,13 +9,20 @@
 - 项目主管分派和专员直接接单按事项从 [Cabinet 十部门入口速查](https://github.com/smart-shadow/Cabinet/blob/main/data/department-skill-catalog.md#十部门入口速查) 选用现有部门 Skill：工程事项先加载 `Development`；涉及实施时按其指引加载 `professional-engineering-baseline`；再按影响面选用平台 Skill。研究、内容和其他专业事项按实际需要选用相应 Skill。项目采用边界见 [TEAM.md 项目组采用部门 Skill](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#项目组采用部门-skill)。
 - 三个入口的准入、Issue／专员绑定、标题和闭环沿 [TEAM.md 直接交办准入与执行身份绑定](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#直接交办准入与执行身份绑定) 办理：GitHub Issue 入口、Codex 找主管入口、用户直接创建任务入口。本仓不另立重复政策；真实任务在原 Issue 或 PR 记录实际加载的 Skill、落实的检查和可复核结果。
 
+## 项目决策与事件办理
+
+- 本项目主管不启用定时心跳。主管只在实际收到交办、Codex Queue 来件、原 Issue／PR 进展或专员回件时办理相关事项，保持既有暂停、待答、`unknown` 和唯一 writer。
+- 团队任务需要用户决定业务、授权、范围、验收、返工、继续或暂停时，唯一常规入口是唯一原 Issue 正文的 `## 建议与选项`。主管和专员不得在 Codex 任务线程使用原生 Ask、`request_user_input*` 或自由文本选项呈请这类决定；仅用户本人认证挑战或平台强制且无法在 Issue 完成的操作可使用宿主即时交互。
+- 原 Issue 中应写明一个问题、推荐做法、A/B/C 实际方案、各方案影响和答复后的动作，并提供可点击复选框与「确认以上选择」，保留 `decision_key`、`fact_revision`、`return_to`。用户可直接评论明确选择或在勾选后确认。
+- 同一 `decision_key`／`fact_revision` 已呈请后不重复发卡或催选；答复回写原 Issue 一次后由原承办继续。存量未答卡只在唯一原 Issue 迁移一次，保留原决定键和事实版本；已答决定按真实答复继续，归属或答复无法核实的保留 `unknown`，不得视为默认。尚无 Issue 的直接交办在出现上述选择时先建立或复用唯一主 Issue。
+
 ## Repo Scope
 
 主管在既有主 Issue 核对授权、原专员、暂停、待答和结果未知的操作。每项实施只绑定一个原案和一名专员，复用原线程；在 Issue 记录线程 ID，在该线程记录原案 URL，并读回标题 `专员 #<编号>｜<具体事项>`。普通讨论无需立项。
 
 同一工作树、设置栈集成及安装现场各由一名已登记的写入人操作。接手前在原案记录候选、未提交改动归属与交接状态；保留暂停事项，先对账结果未知的操作。从干净的集成基线提交 PR，评审通过后按依赖集成。
 
-主管分别核对候选、评审、合并、安装和受影响的真实用户旅程。主管巡办以实际到达本线程的事件或调度运行记录验收。
+主管分别核对候选、评审、合并、安装和受影响的真实用户旅程。
 
 - Owner/escalation: the user for product behavior, installed app state, and release copy.
 - This repo owns the native macOS dictation app `ChatType`, packaged output under `dist/`, and the installed app path `/Applications/ChatType.app`.
