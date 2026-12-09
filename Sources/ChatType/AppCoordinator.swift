@@ -148,7 +148,8 @@ final class AppCoordinator {
             let previewSource = current.livePreviewEnabled
                 ? current.livePreviewProvider.resolvedSource(
                     for: current.provider,
-                    applePreviewAvailable: LocalSpeechPreviewAvailability.isAvailable
+                    applePreviewAvailable: LocalSpeechPreviewAvailability.isAvailable,
+                    openAIEndpoint: current.openAITranscriptionURL
                 )
                 : nil
             if #available(macOS 26.0, *), previewSource == .appleSpeech {
@@ -397,7 +398,8 @@ final class AppCoordinator {
                     let previewSource = sessionConfig.transcription.livePreviewEnabled
                         ? sessionConfig.transcription.livePreviewProvider.resolvedSource(
                             for: sessionConfig.transcription.provider,
-                            applePreviewAvailable: LocalSpeechPreviewAvailability.isAvailable
+                            applePreviewAvailable: LocalSpeechPreviewAvailability.isAvailable,
+                            openAIEndpoint: sessionConfig.transcription.openAITranscriptionURL
                         )
                         : nil
                     if previewSource == .doubaoIME {

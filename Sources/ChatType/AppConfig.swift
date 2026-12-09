@@ -106,7 +106,7 @@ enum LivePreviewProvider: String, Codable, Sendable, Equatable, CaseIterable, Id
     var detail: String {
         switch self {
         case .automatic:
-            return "豆包识别使用豆包预览；ChatGPT 识别在可用时使用 Apple 本机预览；OpenAI API 使用同一 Key 的实时转写；DeepSeek API 只显示录音状态。"
+            return "豆包识别使用豆包预览；ChatGPT 识别在可用时使用 Apple 本机预览；官方 OpenAI API 端点使用同一 Key 的实时转写；自定义兼容端点不自动增加云端预览。"
         case .doubaoIME:
             return "录音同时送往豆包实时接口；最终转写仍使用识别服务中的选择。"
         case .appleSpeech:
@@ -118,13 +118,17 @@ enum LivePreviewProvider: String, Codable, Sendable, Equatable, CaseIterable, Id
 
     func resolvedSource(
         for provider: TranscriptionProvider,
-        applePreviewAvailable: Bool
+        applePreviewAvailable: Bool,
+        openAIEndpoint: String
     ) -> LivePreviewSource? {
         switch self {
         case .automatic:
             if provider == .doubaoIME { return .doubaoIME }
             if provider == .chatGPTManagedAuth, applePreviewAvailable { return .appleSpeech }
-            if provider == .openAICompatible { return .openAIRealtime }
+            if provider == .openAICompatible,
+               Self.isOfficialOpenAIEndpoint(openAIEndpoint) {
+                return .openAIRealtime
+            }
             return nil
         case .doubaoIME:
             return .doubaoIME
@@ -133,6 +137,15 @@ enum LivePreviewProvider: String, Codable, Sendable, Equatable, CaseIterable, Id
         case .openAIRealtime:
             return provider == .openAICompatible ? .openAIRealtime : nil
         }
+    }
+
+    static func isOfficialOpenAIEndpoint(_ value: String) -> Bool {
+        guard let url = URL(string: value),
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "api.openai.com",
+              url.port == nil || url.port == 443
+        else { return false }
+        return true
     }
 
     func recorderSampleRate(

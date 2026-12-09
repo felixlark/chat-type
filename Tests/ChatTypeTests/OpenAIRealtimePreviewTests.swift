@@ -102,6 +102,24 @@ func openAIRealtimeAudioSignalDistinguishesSpeechFromSilence() {
     #expect(OpenAIRealtimeAudioSignal.containsSpeech(speech))
 }
 
+@Test
+func realtimeEvaluationOptionsRequireAbsoluteAudioAndExplicitTimeout() throws {
+    let options = try OpenAIRealtimeEvaluationCLI.Options.parse([
+        "--audio", "/tmp/recording.wav", "--timeout-seconds", "45",
+    ])
+    #expect(options.audioURL.path == "/tmp/recording.wav")
+    #expect(options.timeoutSeconds == 45)
+
+    #expect(throws: (any Error).self) {
+        try OpenAIRealtimeEvaluationCLI.Options.parse(["--audio", "relative.wav"])
+    }
+    #expect(throws: (any Error).self) {
+        try OpenAIRealtimeEvaluationCLI.Options.parse([
+            "--audio", "/tmp/recording.wav", "--timeout-seconds", "0",
+        ])
+    }
+}
+
 @Test @MainActor
 func openAIRealtimePreviewStreamsAndPublishesTranscript() async throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")

@@ -31,7 +31,11 @@ struct ProcessingStage: Identifiable, Equatable {
         let deepSeek = config.provider == .deepSeek
         let deepSeekASRReady = !deepSeek || deepSeekReady
         let previewSource = config.livePreviewEnabled
-            ? config.livePreviewProvider.resolvedSource(for: config.provider, applePreviewAvailable: localPreviewSupported)
+            ? config.livePreviewProvider.resolvedSource(
+                for: config.provider,
+                applePreviewAvailable: localPreviewSupported,
+                openAIEndpoint: config.openAITranscriptionURL
+            )
             : nil
         let previewCaption: String
         switch previewSource {
@@ -197,7 +201,8 @@ struct ProcessingFlowView<RecognitionOptions: View, PolishOptions: View, TermsOp
                     .fixedSize(horizontal: false, vertical: true)
                 let previewSource = config.livePreviewProvider.resolvedSource(
                     for: config.provider,
-                    applePreviewAvailable: LocalSpeechPreviewAvailability.isAvailable
+                    applePreviewAvailable: LocalSpeechPreviewAvailability.isAvailable,
+                    openAIEndpoint: config.openAITranscriptionURL
                 )
                 if previewSource == nil {
                     Text("当前组合没有可用预览；录音与最终识别仍会继续。")

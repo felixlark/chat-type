@@ -5,16 +5,19 @@ enum OpenAIRealtimeEvaluationCLI {
         case usage
         case unsupportedRoute
         case emptyAudio
+        case failed(String)
         case timeout(String?)
 
         var errorDescription: String? {
             switch self {
             case .usage:
-                return "Usage: openai-realtime-evaluate --audio /absolute/path.wav"
+                return "Usage: openai-realtime-evaluate --audio /absolute/path.wav [--timeout-seconds N]"
             case .unsupportedRoute:
-                return "Select OpenAI API recognition before running the realtime evaluation."
+                return "Select OpenAI API recognition with the official api.openai.com endpoint before running the realtime evaluation."
             case .emptyAudio:
                 return "The evaluation audio is empty or not 24 kHz mono PCM16."
+            case .failed(let detail):
+                return "Realtime evaluation failed: \(detail)"
             case .timeout(let detail):
                 return detail.map { "Realtime evaluation timed out: \($0)" }
                     ?? "Realtime evaluation timed out without transcript text."
@@ -22,19 +25,75 @@ enum OpenAIRealtimeEvaluationCLI {
         }
     }
 
+    struct Options: Equatable {
+        let audioURL: URL
+        let timeoutSeconds: Double?
+
+        static func parse(_ arguments: [String]) throws -> Options {
+            var audioURL: URL?
+            var timeoutSeconds: Double?
+            var index = 0
+            while index < arguments.count {
+                switch arguments[index] {
+                case "--audio":
+                    guard audioURL == nil, index + 1 < arguments.count else {
+                        throw EvaluationError.usage
+                    }
+                    let path = arguments[index + 1]
+                    guard path.hasPrefix("/") else { throw EvaluationError.usage }
+                    audioURL = URL(fileURLWithPath: path)
+                    index += 2
+                case "--timeout-seconds":
+                    guard timeoutSeconds == nil, index + 1 < arguments.count,
+                          let value = Double(arguments[index + 1]),
+                          value.isFinite, value > 0
+                    else { throw EvaluationError.usage }
+                    timeoutSeconds = value
+                    index += 2
+                default:
+                    throw EvaluationError.usage
+                }
+            }
+            guard let audioURL else { throw EvaluationError.usage }
+            return Options(audioURL: audioURL, timeoutSeconds: timeoutSeconds)
+        }
+    }
+
+    private actor EvaluationProgress {
+        struct Snapshot: Sendable {
+            let audioFinished: Bool
+            let writerError: String?
+        }
+
+        private var audioFinished = false
+        private var writerError: String?
+
+        func markAudioFinished() {
+            audioFinished = true
+        }
+
+        func markAudioFailed(_ error: Error) {
+            writerError = error.localizedDescription
+        }
+
+        func snapshot() -> Snapshot {
+            Snapshot(audioFinished: audioFinished, writerError: writerError)
+        }
+    }
+
     @MainActor
     static func run(arguments: [String]) async throws {
-        guard arguments.count == 2,
-              arguments[0] == "--audio",
-              arguments[1].hasPrefix("/") else {
-            throw EvaluationError.usage
-        }
+        let options = try Options.parse(arguments)
         let config = try ConfigStore().load()
-        guard config.transcription.provider == .openAICompatible else {
+        guard config.transcription.provider == .openAICompatible,
+              LivePreviewProvider.isOfficialOpenAIEndpoint(
+                  config.transcription.openAITranscriptionURL
+              )
+        else {
             throw EvaluationError.unsupportedRoute
         }
 
-        let source = try OpenAIRealtimeGrowingPCM(url: URL(fileURLWithPath: arguments[1]))
+        let source = try OpenAIRealtimeGrowingPCM(url: options.audioURL)
         var pcm = Data()
         while let chunk = try source.next() {
             pcm.append(chunk)
@@ -60,34 +119,49 @@ enum OpenAIRealtimeEvaluationCLI {
         defer { preview.cancel() }
 
         let evaluationAudio = pcm
+        let progress = EvaluationProgress()
         let writer = Task.detached {
-            try await writePaced(evaluationAudio, to: temporary)
+            do {
+                try await writePaced(evaluationAudio, to: temporary)
+                await progress.markAudioFinished()
+            } catch {
+                await progress.markAudioFailed(error)
+            }
         }
         defer { writer.cancel() }
 
         var previewText = ""
-        var errorText: String?
         var firstPreviewMs: Int?
-        let durationMs = pcm.count / 48
-        let waitMilliseconds = min(20_000, max(3_000, durationMs + 3_000))
-        let deadline = DispatchTime.now().uptimeNanoseconds
-            + UInt64(waitMilliseconds) * 1_000_000
-        while DispatchTime.now().uptimeNanoseconds < deadline {
+        let deadline = options.timeoutSeconds.map { Date().addingTimeInterval($0) }
+        while true {
+            try Task.checkCancellation()
             previewText = await preview.state.preview()
-            errorText = await preview.state.error()
+            let errorText = await preview.state.error()
+            let progressSnapshot = await progress.snapshot()
             if firstPreviewMs == nil,
                !previewText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 firstPreviewMs = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
             }
             if let errorText, !errorText.isEmpty {
+                throw EvaluationError.failed(errorText)
+            }
+            if let writerError = progressSnapshot.writerError {
+                throw EvaluationError.failed(writerError)
+            }
+            if progressSnapshot.audioFinished,
+               !previewText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 break
+            }
+            if let deadline, Date() >= deadline {
+                throw EvaluationError.timeout(errorText)
             }
             try? await Task.sleep(for: .milliseconds(100))
         }
 
         guard !previewText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw EvaluationError.timeout(errorText)
+            throw EvaluationError.timeout(nil)
         }
+        let evaluationWaitMs = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
         let result: [String: Any] = [
             "status": "success",
             "provider": TranscriptionProvider.openAICompatible.rawValue,
@@ -95,8 +169,10 @@ enum OpenAIRealtimeEvaluationCLI {
             "finalFileModel": config.transcription.openAIModel,
             "endpoint": "wss://api.openai.com/v1/realtime?intent=transcription",
             "audioBytes": pcm.count,
+            "audioComplete": true,
             "firstPreviewMs": firstPreviewMs ?? 0,
-            "evaluationWaitMs": waitMilliseconds,
+            "evaluationWaitMs": evaluationWaitMs,
+            "timeoutSeconds": options.timeoutSeconds.map { $0 as Any } ?? NSNull(),
             "preview": previewText,
         ]
         let output = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
