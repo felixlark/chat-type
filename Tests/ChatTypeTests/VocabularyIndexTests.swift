@@ -43,6 +43,38 @@ import Testing
     }
 }
 
+@Test func sharedExactMatchGatePreservesNormalizationAcrossUnicodeAndHintPaths() {
+    let contexts = [
+        "",
+        "请用 smar shade 和 cafe\u{301}。",
+        "family emoji 👨‍👩‍👧 한글 陶星澜",
+        "🇨🇳 Ｆｕｌｌ Café cafe",
+        "没有相关术语的普通文本。"
+    ]
+    let keys = [
+        "", "smar shade", "SmartShadow", "cafe", "café", "cafe\u{301}",
+        "family emoji", "👨‍👩‍👧", "한 글", "한글", "🇨🇳", "Ｆｕｌｌ", "Full", "陶星澜"
+    ]
+    for text in contexts {
+        let textKey = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .lowercased()
+            .unicodeScalars
+            .filter { !CharacterSet.whitespacesAndNewlines.contains($0) && $0 != "." && $0 != "_" && $0 != "-" }
+        let sharedKey = String(String.UnicodeScalarView(textKey))
+        let sharedGate = EntryKeyMatchGate(textKey: sharedKey)
+        let separateGate = EntryKeyMatchGate(textKey: sharedKey)
+        for key in keys {
+            let normalizedKey = key.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                .lowercased()
+                .unicodeScalars
+                .filter { !CharacterSet.whitespacesAndNewlines.contains($0) && $0 != "." && $0 != "_" && $0 != "-" }
+            let looseKey = String(String.UnicodeScalarView(normalizedKey))
+            #expect(sharedGate.matchesKey(looseKey) == separateGate.matchesKey(looseKey))
+            #expect(sharedGate.matchesNonEmptyKey(looseKey) == (!looseKey.isEmpty && separateGate.matchesKey(looseKey)))
+        }
+    }
+}
+
 @Test func cachedVocabularyPreserves109PromptsAcrossBudgetsAndUnicode() {
     var popular = TerminologyEntry(canonical: "Zeta", aliases: ["zeta alias"])
     popular.usageCount = 10

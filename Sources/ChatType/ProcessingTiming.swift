@@ -29,6 +29,95 @@ struct ProcessingTimingSnapshot: Codable, Sendable, Equatable {
     let stagesMs: [String: Double]
     let polishCalls: [PolishCallTiming]
     let pipelineReadyMs: Double?
+    let polishUsage: PolishUsageSummary
+
+    init(
+        traceID: String,
+        stagesMs: [String: Double],
+        polishCalls: [PolishCallTiming],
+        pipelineReadyMs: Double?
+    ) {
+        self.traceID = traceID
+        self.stagesMs = stagesMs
+        self.polishCalls = polishCalls
+        self.pipelineReadyMs = pipelineReadyMs
+        self.polishUsage = PolishUsageSummary(polishCalls: polishCalls)
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            traceID: container.decode(String.self, forKey: .traceID),
+            stagesMs: container.decode([String: Double].self, forKey: .stagesMs),
+            polishCalls: container.decode([PolishCallTiming].self, forKey: .polishCalls),
+            pipelineReadyMs: container.decodeIfPresent(Double.self, forKey: .pipelineReadyMs)
+        )
+    }
+}
+
+struct PolishUsageSummary: Codable, Sendable, Equatable {
+    let inputTokens: Int
+    let outputTokens: Int
+    let cachedInputTokens: Int
+    let reasoningTokens: Int
+    let httpAttempts: Int
+    let successfulHTTPAttempts: Int
+    let failedHTTPAttempts: Int
+    let httpTransportRetries: Int
+    let attemptsWithUsage: Int
+    let attemptsWithPartialUsage: Int
+    let attemptsMissingUsage: Int
+    let usageComplete: Bool
+
+    init(
+        inputTokens: Int = 0,
+        outputTokens: Int = 0,
+        cachedInputTokens: Int = 0,
+        reasoningTokens: Int = 0,
+        httpAttempts: Int = 0,
+        successfulHTTPAttempts: Int = 0,
+        failedHTTPAttempts: Int = 0,
+        httpTransportRetries: Int = 0,
+        attemptsWithUsage: Int = 0,
+        attemptsWithPartialUsage: Int = 0,
+        attemptsMissingUsage: Int = 0,
+        usageComplete: Bool = true
+    ) {
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cachedInputTokens = cachedInputTokens
+        self.reasoningTokens = reasoningTokens
+        self.httpAttempts = httpAttempts
+        self.successfulHTTPAttempts = successfulHTTPAttempts
+        self.failedHTTPAttempts = failedHTTPAttempts
+        self.httpTransportRetries = httpTransportRetries
+        self.attemptsWithUsage = attemptsWithUsage
+        self.attemptsWithPartialUsage = attemptsWithPartialUsage
+        self.attemptsMissingUsage = attemptsMissingUsage
+        self.usageComplete = usageComplete
+    }
+
+    init(polishCalls: [PolishCallTiming]) {
+        let attempts = polishCalls.flatMap(\.httpAttempts)
+        self.init(
+            inputTokens: attempts.compactMap(\.inputTokens).reduce(0, +),
+            outputTokens: attempts.compactMap(\.outputTokens).reduce(0, +),
+            cachedInputTokens: attempts.compactMap(\.cachedInputTokens).reduce(0, +),
+            reasoningTokens: attempts.compactMap(\.reasoningTokens).reduce(0, +),
+            httpAttempts: attempts.count,
+            successfulHTTPAttempts: attempts.filter { $0.outcome == "response" && ($0.statusCode ?? 200) < 400 }.count,
+            failedHTTPAttempts: attempts.filter { $0.outcome == "error" || ($0.statusCode ?? 200) >= 400 }.count,
+            httpTransportRetries: polishCalls.reduce(0) { $0 + max(0, $1.httpAttempts.count - 1) },
+            attemptsWithUsage: attempts.filter { $0.inputTokens != nil || $0.outputTokens != nil }.count,
+            attemptsWithPartialUsage: attempts.filter { ($0.inputTokens == nil) != ($0.outputTokens == nil) }.count,
+            attemptsMissingUsage: attempts.filter { $0.inputTokens == nil && $0.outputTokens == nil }.count,
+            usageComplete: polishCalls.allSatisfy { call in
+                !call.httpAttempts.isEmpty && call.httpAttempts.allSatisfy {
+                    $0.inputTokens != nil && $0.outputTokens != nil
+                }
+            }
+        )
+    }
 }
 
 /// Task-scoped observations only. No text, vocabulary, credentials or URLs are recorded.
