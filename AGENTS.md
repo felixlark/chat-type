@@ -19,6 +19,12 @@
 - 原 Issue 中应写明一个问题、推荐做法、A/B/C 实际方案、各方案影响和答复后的动作，并提供可点击复选框与「确认以上选择」，单选和多选均须明确确认当前选集；保留 `decision_key`、`fact_revision`、`return_to`。用户可直接评论明确选择或在勾选后确认。
 - 同一 `decision_key`／`fact_revision` 已呈请后不重复发卡或催选；答复回写原 Issue 一次后由原承办继续。存量未答卡只在唯一原 Issue 迁移一次，保留原决定键和事实版本；已答决定按真实答复继续，归属或答复无法核实的保留 `unknown`，不得视为默认。已有原 Issue 时，补充办理依据、事实或凭证也沿该 Issue；尚无 Issue 的纯问答、事实核实可保留原对话，出现上述选择时先建立或复用唯一主 Issue。
 
+## iOS 真机测试
+
+- 本项目当前是 macOS 应用，没有独立 iOS Skill 或 iOS 实现；若本项目今后承担真实 iPhone／iPad 调试或验收，实际入口仍是本根规则。真机操作只使用 Ghosthand Skill／CLI 的截图、设备端 OCR、点击、滑动、输入和日志能力，禁止 XCUITest、XCUIAutomation、Appium／WDA 或其他 UI Automation。
+- Simulator 上的 Swift Testing、单元／集成测试和必要的语义 UI 测试可以使用，但不能替代真机证据。Ghosthand 不可用、设备未连接或签名／配对失败时，按工具故障记录阻点、影响和恢复条件，禁止回退 UI Automation。
+- 真机证据至少记录 Ghosthand 版本、实际设备与 OS、构建号、目标旅程、关键截图／OCR、操作结果和未验项。首个适用真机任务必须记录实际采用；只收到通知、只安装 Ghosthand 或只修改文档都不算 `adopted`。
+
 ## Repo Scope
 
 主管在既有主 Issue 核对授权、原专员、暂停、待答和结果未知的操作。每项实施只绑定一个原案和一名专员，复用原线程；在 Issue 记录线程 ID，在该线程记录原案 URL，并读回标题 `专员 #<编号>｜<具体事项>`。普通讨论无需立项。
