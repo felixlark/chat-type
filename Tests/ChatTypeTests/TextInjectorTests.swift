@@ -212,16 +212,116 @@ func pasteReadinessRejectsLaunchAppWithoutActualEditor() {
 }
 
 @Test(arguments: ["AXWebArea", "AXStaticText", "AXGroup"])
-func readableSelectionDoesNotEstablishEditableFocus(role: String) {
+func genericAccessibilityRolesDoNotEstablishEditableFocusWithoutEditableCapability(role: String) {
     #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: false))
     #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: true))
+    #expect(!FocusedElementInspector.isEditableTextFocus(
+        role: role,
+        valueIsSettable: false,
+        selectionIsSettable: true
+    ))
 }
 
 @Test(arguments: ["AXTextField", "AXTextArea", "AXComboBox"])
-func textFocusRequiresWritableEnabledControl(role: String) {
+func standardTextRolesRequireWriteCapabilityBeforeNativePaste(role: String) {
     #expect(FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: true))
     #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: false))
+    #expect(FocusedElementInspector.isEditableTextFocus(
+        role: role,
+        valueIsSettable: false,
+        isEditable: true
+    ))
+    #expect(!FocusedElementInspector.isEditableTextFocus(
+        role: role,
+        valueIsSettable: false,
+        selectionIsSettable: true
+    ))
     #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: true, enabled: false))
+    #expect(!FocusedElementInspector.isEditableTextFocus(role: role, valueIsSettable: true, secure: true))
+    #expect(!FocusedElementInspector.isEditableTextFocus(
+        role: role,
+        valueIsSettable: true,
+        isEditable: false
+    ))
+}
+
+@Test
+func editableCapabilityEstablishesFocusOutsideKnownTextRoles() {
+    #expect(FocusedElementInspector.isEditableTextFocus(
+        role: "AXGroup",
+        valueIsSettable: false,
+        isEditable: true,
+        selectionIsSettable: true
+    ))
+    #expect(!FocusedElementInspector.isEditableTextFocus(
+        role: "AXGroup",
+        valueIsSettable: false,
+        selectionIsSettable: true
+    ))
+    #expect(!FocusedElementInspector.isEditableTextFocus(
+        role: "AXGroup",
+        valueIsSettable: true
+    ))
+    #expect(FocusedElementInspector.isEditableTextFocus(
+        role: "AXGroup",
+        valueIsSettable: true,
+        isEditable: true
+    ))
+}
+
+@Test
+func capabilityRevalidationRejectsSecurityOrEditabilityLoss() {
+    let initial = AXTextInputCapabilities(
+        role: "AXTextArea",
+        enabled: true,
+        secure: false,
+        isEditable: nil,
+        valueIsSettable: true,
+        selectionIsSettable: false
+    )
+    #expect(initial.acceptsTextInsertion)
+    #expect(!AXTextInputCapabilities(
+        role: "AXTextArea",
+        enabled: true,
+        secure: true,
+        isEditable: nil,
+        valueIsSettable: true,
+        selectionIsSettable: false
+    ).acceptsTextInsertion)
+    #expect(!AXTextInputCapabilities(
+        role: "AXTextArea",
+        enabled: true,
+        secure: false,
+        isEditable: false,
+        valueIsSettable: true,
+        selectionIsSettable: false
+    ).acceptsTextInsertion)
+    #expect(!AXTextInputCapabilities(
+        role: "AXTextArea",
+        enabled: true,
+        secure: false,
+        isEditable: nil,
+        valueIsSettable: false,
+        selectionIsSettable: true
+    ).acceptsTextInsertion)
+}
+
+@Test
+func pasteSelectionGuardRejectsNewReadableSelectionOutsideFrozenAnchor() {
+    let anchor = NSRange(location: 0, length: 0)
+    #expect(PasteSelectionGuard.accepts(frozen: nil, current: nil, anchor: anchor))
+    #expect(PasteSelectionGuard.accepts(frozen: nil, current: anchor, anchor: anchor))
+    #expect(PasteSelectionGuard.accepts(frozen: anchor, current: anchor, anchor: anchor))
+    #expect(!PasteSelectionGuard.accepts(
+        frozen: nil,
+        current: NSRange(location: 2, length: 0),
+        anchor: anchor
+    ))
+    #expect(!PasteSelectionGuard.accepts(
+        frozen: NSRange(location: 0, length: 2),
+        current: nil,
+        anchor: NSRange(location: 0, length: 2)
+    ))
 }
 
 @Test

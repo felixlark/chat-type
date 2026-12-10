@@ -101,23 +101,38 @@ protocol PinnedPasteTarget: AnyObject {
     var value: String? { get }
     var processIdentifier: pid_t { get }
     var placeholderLabel: String? { get }
-    func requestPasteFocus(selection: NSRange)
+    func matchesOriginal(_ original: String) -> Bool
     func hasPasteFocus(selection: NSRange) -> Bool
+    func hasCurrentPasteCapabilities() -> Bool
+}
+
+extension PinnedPasteTarget {
+    func matchesOriginal(_ original: String) -> Bool {
+        value == original
+    }
+}
+
+enum PasteSelectionGuard {
+    static func accepts(frozen: NSRange?, current: NSRange?, anchor: NSRange) -> Bool {
+        if let current { return current == anchor }
+        return frozen == nil
+    }
 }
 
 enum PinnedPasteReceipt {
     static func matches(observed: String?, span: LiveTextSpan, inserted: String, placeholder: String?) -> Bool {
         if observed == span.replacing(with: inserted, current: span.original) { return true }
-        // An empty web paragraph can expose either its placeholder plus LF or
-        // just LF as AXValue. Codex can also expose the placeholder without a
-        // LF. Inserting content removes the placeholder and any structural LF.
-        // Keep this alternative confined to an empty paragraph at its start.
+        // An empty editable value can expose a placeholder or a structural LF.
+        // Codex can also expose the placeholder without a LF. Inserting content
+        // removes that empty-state text. Keep this alternative confined to the
+        // start of an empty value.
         guard span.selection == NSRange(location: 0, length: 0) else { return false }
+        let isEmptyValue = span.original.isEmpty
         let isEmptyParagraph = span.original == "\n"
         let isPlaceholderParagraph = placeholder.map {
             !$0.isEmpty && (span.original == $0 || span.original == $0 + "\n")
         } ?? false
-        guard isEmptyParagraph || isPlaceholderParagraph else { return false }
+        guard isEmptyValue || isEmptyParagraph || isPlaceholderParagraph else { return false }
         // Chromium omits the empty paragraph separator once actual content
         // is inserted; other web editors retain it in their AXValue.
         return observed == inserted || observed == inserted + "\n"
@@ -184,9 +199,9 @@ final class TextInjector: TextInjecting {
 
     func injectPinned(text: String, span: LiveTextSpan, target: any PinnedPasteTarget,
                       configuration: InjectionConfig) throws -> InjectionOutcome {
-        target.requestPasteFocus(selection: span.selection)
-        guard waitForPasteTarget(launchAppContext: nil, pinned: target, selection: span.selection),
-              target.value == span.original else {
+        guard target.hasPasteFocus(selection: span.selection),
+              target.hasCurrentPasteCapabilities(),
+              target.matchesOriginal(span.original) else {
             _ = try copyToClipboard(text: text)
             return .copiedToClipboard(reason: .originalTargetUnavailable)
         }
@@ -196,11 +211,13 @@ final class TextInjector: TextInjecting {
         let ownedChangeCount = pasteboard.changeCount
         // The existing pre-paste settle also applies to the pinned path.
         usleep(60_000)
-        let targetReady = target.hasPasteFocus(selection: span.selection) && target.value == span.original
-        guard pasteboard.changeCount == ownedChangeCount else { throw InjectionError.clipboardChanged }
-        guard targetReady else {
+        guard target.hasPasteFocus(selection: span.selection),
+              target.hasCurrentPasteCapabilities(),
+              target.matchesOriginal(span.original) else {
+            guard pasteboard.changeCount == ownedChangeCount else { throw InjectionError.clipboardChanged }
             return .copiedToClipboard(reason: .originalTargetUnavailable)
         }
+        guard pasteboard.changeCount == ownedChangeCount else { throw InjectionError.clipboardChanged }
         // Keep post -> receipt synchronous on MainActor. Cancellation cannot
         // interleave a cancelled journal between the event and its receipt.
         try sendPaste(.application(target.processIdentifier))
@@ -316,84 +333,30 @@ final class TextInjector: TextInjecting {
             AccessibilityPermission.requestTrustIfNeeded()
         }
 
-        let hasEditableTextFocus = accessibilityTrusted && FocusedElementInspector.hasEditableTextFocus()
-        let hasFallbackEditableTextFocus = accessibilityTrusted &&
-            FocusedElementInspector.hasEditableTextFocus(in: launchAppContext)
-        let plan = Self.injectionPlan(
-            text: text,
-            accessibilityTrusted: accessibilityTrusted,
-            editableTextSnapshot: nil,
-            fallbackEditableTextSnapshot: nil,
-            hasEditableTextFocus: hasEditableTextFocus,
-            hasFallbackEditableTextFocus: hasFallbackEditableTextFocus
-        )
+        guard accessibilityTrusted else {
+            _ = try copyToClipboard(text: text)
+            return .copiedToClipboard(reason: .accessibilityPermissionRequired)
+        }
 
-        logger.info(
-            "Injection plan resolved to \(String(describing: plan), privacy: .public); currentEditableFocus=\(hasEditableTextFocus, privacy: .public); fallbackEditableFocus=\(hasFallbackEditableTextFocus, privacy: .public); hasLaunchAppContext=\(launchAppContext != nil, privacy: .public)"
-        )
-
-        switch plan {
-        case .clipboardFallback(let reason):
-            copyToPasteboard(text)
-            return .copiedToClipboard(reason: reason)
-        case .keyPressPaste:
-            if let context = launchAppContext ?? LaunchAppContext.current(),
-               let target = AXLiveTextTarget.capture(context),
-               let value = target.value,
-               let selection = target.selection,
-               let span = LiveTextSpan(value: value, selection: selection) {
-                var configuration = InjectionConfig()
-                configuration.preserveClipboard = preserveClipboard
-                configuration.restoreDelayMilliseconds = restoreDelayMilliseconds
-                return try injectPinned(
-                    text: text,
-                    span: span,
-                    target: target,
-                    configuration: configuration
-                )
-            }
-            return try pasteUsingClipboard(
+        if let context = launchAppContext ?? LaunchAppContext.current(),
+           let target = AXLiveTextTarget.capture(context),
+           let span = target.initialSpan {
+            logger.info(
+                "Native paste target captured; originalUTF16=\(span.original.utf16.count, privacy: .public); selectionReadable=\(target.selection != nil, privacy: .public)"
+            )
+            var configuration = InjectionConfig()
+            configuration.preserveClipboard = preserveClipboard
+            configuration.restoreDelayMilliseconds = restoreDelayMilliseconds
+            return try injectPinned(
                 text: text,
-                preserveClipboard: preserveClipboard,
-                restoreDelayMilliseconds: restoreDelayMilliseconds,
-                launchAppContext: launchAppContext
+                span: span,
+                target: target,
+                configuration: configuration
             )
         }
-    }
-
-    private func pasteUsingClipboard(
-        text: String,
-        preserveClipboard: Bool,
-        restoreDelayMilliseconds: UInt64,
-        launchAppContext: LaunchAppContext?
-    ) throws -> InjectionOutcome {
-        let snapshot = preserveClipboard ? PasteboardSnapshot.capture(from: pasteboard) : nil
-
-        restoreLaunchAppIfNeeded(launchAppContext)
-        guard waitForPasteTarget(launchAppContext: launchAppContext) else {
-            logger.error("Paste target did not become frontmost before timeout; leaving transcript in clipboard")
-            copyToPasteboard(text)
-            return .copiedToClipboard(reason: .noEditableTarget)
-        }
-
-        copyToPasteboard(text)
-        usleep(60_000)
-
-        guard isPasteTargetReady(launchAppContext: launchAppContext) else {
-            return .copiedToClipboard(reason: .noEditableTarget)
-        }
-
-        try sendPaste(.global)
-        let ownedChangeCount = pasteboard.changeCount
-        if let snapshot {
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: restoreDelayMilliseconds * 1_000_000)
-                guard self.pasteboard.changeCount == ownedChangeCount else { return }
-                snapshot.restore(to: self.pasteboard)
-            }
-        }
-
-        return .pasted
+        logger.error("No verifiable focused text target was available; leaving transcript in clipboard")
+        _ = try copyToClipboard(text: text)
+        return .copiedToClipboard(reason: .noEditableTarget)
     }
 
     private static func postPaste(on route: PasteEventRoute) throws {
@@ -422,30 +385,6 @@ final class TextInjector: TextInjecting {
         }
     }
 
-    private func waitForPasteTarget(launchAppContext: LaunchAppContext?, pinned: (any PinnedPasteTarget)? = nil,
-                                    selection: NSRange = NSRange(location: 0, length: 0)) -> Bool {
-        func ready() -> Bool { pinned?.hasPasteFocus(selection: selection) ?? isPasteTargetReady(launchAppContext: launchAppContext) }
-        let deadline = DispatchTime.now().uptimeNanoseconds + Self.targetUIResponseBudgetNanoseconds
-        while DispatchTime.now().uptimeNanoseconds < deadline {
-            if ready() {
-                return true
-            }
-            if let pinned { pinned.requestPasteFocus(selection: selection) }
-            else { restoreLaunchAppIfNeeded(launchAppContext) }
-            usleep(25_000)
-        }
-
-        return ready()
-    }
-
-    private func isPasteTargetReady(launchAppContext: LaunchAppContext?) -> Bool {
-        Self.isPasteTargetReady(
-            launchAppProcessIdentifier: launchAppContext?.processIdentifier,
-            frontmostProcessIdentifier: NSWorkspace.shared.frontmostApplication?.processIdentifier,
-            hasEditableTextFocus: FocusedElementInspector.hasEditableTextFocus()
-        )
-    }
-
     nonisolated static func isPasteTargetReady(
         launchAppProcessIdentifier: pid_t?,
         frontmostProcessIdentifier: pid_t?,
@@ -456,28 +395,6 @@ final class TextInjector: TextInjecting {
         return frontmostProcessIdentifier == launchAppProcessIdentifier
     }
 
-    private func restoreLaunchAppIfNeeded(_ launchAppContext: LaunchAppContext?) {
-        guard
-            let launchAppContext,
-            let currentFrontmostApp = NSWorkspace.shared.frontmostApplication,
-            currentFrontmostApp.processIdentifier != launchAppContext.processIdentifier,
-            let app = NSRunningApplication(processIdentifier: launchAppContext.processIdentifier)
-        else {
-            return
-        }
-
-        let bundleIdentifier = launchAppContext.bundleIdentifier ?? "unknown"
-        logger.info(
-            "Reactivating launch app before paste: pid=\(launchAppContext.processIdentifier, privacy: .public) bundleID=\(bundleIdentifier, privacy: .public)"
-        )
-        app.activate(options: [.activateIgnoringOtherApps])
-        usleep(120_000)
-    }
-
-    private func copyToPasteboard(_ text: String) {
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-    }
 }
 
 private struct PasteboardSnapshot {

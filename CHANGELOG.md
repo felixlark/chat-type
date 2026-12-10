@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Capture empty native text targets only from a definite empty value or `AXPlaceholderValue` with zero characters, cross-check `AXNumberOfCharacters` when available, never use `AXTitle` as a placeholder, and fall back if a later readable selection differs from the frozen anchor. Route every captured text control through one verified native paste.
+- Re-read Accessibility security and editability capabilities immediately before the paste event; a target that becomes secure, read-only, disabled, or otherwise non-insertable during recording receives no key event and falls back to the clipboard.
+- Check clipboard ownership both before returning the copied fallback and before sending the key event; a concurrent clipboard takeover keeps the user's new clipboard contents and surfaces `clipboardChanged` without a key event.
+- Require explicit editable state or writable `AXValue` before accepting standard text controls. Keep native paste observation-only: never activate or raise the original app/window, never rewrite focus or selection, and fall back whenever the original target is not already active. The one-shot path now copies instead of sending an unobserved global Command-V when no target can be verified.
+
 ## 0.7.3 (160)
 
 - Formally integrated the Text Replacement quick-add workflow from ChatType #34, including DockSwitch shortcut migration, independent shortcut registration, Wubi encoding, duplicate/collision checks, backup-first append and input-source refresh.
