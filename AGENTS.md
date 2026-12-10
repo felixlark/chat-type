@@ -82,6 +82,7 @@
 - 本次 ChatType 表单已复现：AXSetValue 可改变文本框显示但不触发 SwiftUI 绑定。输入验收必须核焦点、实际编辑事件和按钮启用状态；Add Term 后核列表计数/搜索，应用后核持久配置，录音后核该次词库快照。工具 `ok`、输入框文字或“已应用”提示不能单独证明词条生效。未知动作先读回，不盲目重复添加。
 
 - Verification ladder: unit tests, integration tests, then real installed-app user-flow testing. The first two are prechecks only.
+- Do not use synthesized speech for ChatType voice testing. Use real recordings from ChatType History that the user has authorized for the test. Reuse the same original recordings and settings for performance and accuracy comparisons. Keep recordings and transcripts in the authorized private workspace and publish only anonymized results. Fictional text remains suitable for text-only unit tests.
 - For native GUI work, use official Computer Use whenever clicks, hotkeys, focus, timing, modal state, permissions, or multi-step interaction are touched.
 - ChatType Computer Use acceptance should cover: focus a real editable target, start with `F5`, stop with `F5`, cancel with `ESC`, cancel with inline close, retry after cancel/error, and observe paste-versus-clipboard result.
 - For closeouts, report the installed-app user flow exercised, the live verification path, the exact outcome observed, and the live ChatType state left for review.

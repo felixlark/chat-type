@@ -1,8 +1,8 @@
-# Public examples and synthetic fixtures
+# Public text fixtures and private recordings
 
-ChatType's published tests and generated speech examples use fictional people,
-organizations and portable paths. They must not be copied from a user's contacts,
-dictation history, terminology dictionary or local account.
+ChatType's public text fixtures use fictional people, organizations and portable paths. Keep private contacts, dictation history, terminology and account data out of the repository.
+
+Use real recordings from ChatType History with the user's authorization for voice testing. Synthesized speech is prohibited. Keep recordings and transcripts private and publish only anonymized results. Prior synthetic results are historical records. Use the original History audio, with a frozen local reference for accuracy evaluation.
 
 The name-recall fixtures deliberately include several distinct cases:
 
@@ -14,9 +14,7 @@ The name-recall fixtures deliberately include several distinct cases:
 | Contact remark with an organization | 周明轩 云城示例组织部 部长 | 周明轩、云城示例组织部 |
 | English contact label | Alex Example | Alex Example |
 
-These examples are test data. They are not measurements from a real user's
-recording or address book. Speech-generation scripts use the same fictional
-names and do not read private dictionaries to choose names for the corpus.
+Use these fictional examples for text-only tests.
 
 Published historical reports retain their original timing and outcome summaries.
 Personal names and local usernames are removed, with anonymous labels used where

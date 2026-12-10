@@ -3,14 +3,17 @@ import Foundation
 
 enum BenchmarkError: LocalizedError {
     case missingAudioFiles
-    case unreadableAudioFile(String)
+    case invalidHistoryRecording
+    case unreadableAudioFile
 
     var errorDescription: String? {
         switch self {
         case .missingAudioFiles:
-            return "Set CHATTYPE_BENCHMARK_AUDIO_FILES to one or more local audio file paths."
-        case .unreadableAudioFile(let path):
-            return "Could not read benchmark audio file: \(path)"
+            return "Set CHATTYPE_BENCHMARK_AUDIO_FILES to the original files of user-authorized ChatType History recordings."
+        case .invalidHistoryRecording:
+            return "Voice benchmarks require an intact original ChatType History recording with a completed dictation."
+        case .unreadableAudioFile:
+            return "Could not read an authorized History recording."
         }
     }
 }
@@ -53,7 +56,7 @@ struct BenchmarkRunner {
             try await runUploadComparison(modes: modes)
             return
         }
-        let files = benchmarkAudioFiles()
+        let files = try benchmarkAudioFiles()
         guard !files.isEmpty else {
             throw BenchmarkError.missingAudioFiles
         }
@@ -62,7 +65,8 @@ struct BenchmarkRunner {
         let skipCold = environment["CHATTYPE_BENCHMARK_SKIP_COLD"] == "1"
         var results: [BenchmarkRunResult] = []
 
-        for fileURL in files {
+        for (index, fileURL) in files.enumerated() {
+            let label = "history-\(index + 1)"
             let audio = try recordedAudio(from: fileURL)
 
             for _ in (skipCold ? 0..<0 : 0..<runs) {
@@ -88,7 +92,7 @@ struct BenchmarkRunner {
                     let coldPrepared = try await coldPipeline.prepare(audio: audio)
                     results.append(
                         BenchmarkRunResult(
-                            fileLabel: fileURL.lastPathComponent,
+                            fileLabel: label,
                             mode: "cold",
                             authMs: coldPrepared.metrics.transcription.authMs,
                             transcribeMs: coldPrepared.metrics.transcription.transcribeMs,
@@ -101,14 +105,14 @@ struct BenchmarkRunner {
                 } catch {
                     results.append(
                         BenchmarkRunResult(
-                            fileLabel: fileURL.lastPathComponent,
+                            fileLabel: label,
                             mode: "cold",
                             authMs: 0,
                             transcribeMs: 0,
                             normalizationMs: 0,
                             polishMs: 0,
                             totalMs: elapsedMilliseconds(since: coldStarted),
-                            error: error.localizedDescription
+                            error: String(describing: type(of: error))
                         )
                     )
                 }
@@ -136,16 +140,12 @@ struct BenchmarkRunner {
                 do {
                     let warmPrepared = try await warmPipeline.prepare(audio: audio)
                     if environment["CHATTYPE_BENCHMARK_QUALITY"] == "1" {
-                        let row: [String: Any] = ["file": fileURL.lastPathComponent,
-                            "rawText": warmPrepared.rawText, "finalText": warmPrepared.finalText,
+                        let row: [String: Any] = ["file": label,
                             "provider": warmPrepared.metrics.transcription.provider.rawValue,
                             "polishProvider": warmPrepared.metrics.textPolishProvider?.rawValue ?? "off",
-                            "polishInput": warmPrepared.stages?.polishInput ?? "",
-                            "polishOutput": warmPrepared.stages?.polishOutput ?? "",
                             "asrMs": warmPrepared.metrics.transcription.transcribeMs,
                             "polishMs": warmPrepared.metrics.polishMs,
-                            "polishError": warmPrepared.metrics.textPolishErrorMessage ?? "",
-                            "polishProtectionReason": warmPrepared.stages?.polishProtectionReason ?? "",
+                            "polishFailed": warmPrepared.metrics.textPolishErrorMessage != nil,
                             "promptIncluded": warmPrepared.metrics.transcription.promptIncluded,
                             "uploadedBytes": warmPrepared.metrics.transcription.uploadedBytes,
                             "format": warmPrepared.metrics.transcription.uploadFormat]
@@ -153,7 +153,7 @@ struct BenchmarkRunner {
                     }
                     results.append(
                         BenchmarkRunResult(
-                            fileLabel: fileURL.lastPathComponent,
+                            fileLabel: label,
                             mode: "warm",
                             authMs: warmPrepared.metrics.transcription.authMs,
                             transcribeMs: warmPrepared.metrics.transcription.transcribeMs,
@@ -166,14 +166,14 @@ struct BenchmarkRunner {
                 } catch {
                     results.append(
                         BenchmarkRunResult(
-                            fileLabel: fileURL.lastPathComponent,
+                            fileLabel: label,
                             mode: "warm",
                             authMs: 0,
                             transcribeMs: 0,
                             normalizationMs: 0,
                             polishMs: 0,
                             totalMs: elapsedMilliseconds(since: warmStarted),
-                            error: error.localizedDescription
+                            error: String(describing: type(of: error))
                         )
                     )
                 }
@@ -183,23 +183,23 @@ struct BenchmarkRunner {
         print(renderSummary(results: results))
     }
 
-    // Use only publicly authored synthetic audio fixtures in this benchmark.
+    // Replay only user-authorized real recordings from ChatType History.
     private func runUploadComparison(modes: String) async throws {
         let selected = modes.split(separator: ",").compactMap { AudioUploadMode(rawValue: String($0)) }
-        let files = benchmarkAudioFiles()
+        let files = try benchmarkAudioFiles()
         guard !files.isEmpty, config.transcription.provider == .chatGPTManagedAuth else {
             throw BenchmarkError.missingAudioFiles
         }
         let runs = min(5, max(1, Int(environment["CHATTYPE_BENCHMARK_RUNS"] ?? "") ?? 5))
         await authManager.prewarmSession()
         var failed = Set<String>()
-        for file in files {
+        for (index, file) in files.enumerated() {
             let audio = try recordedAudio(from: file)
             for run in 1...runs {
                 let order = run.isMultiple(of: 2) ? Array(selected.reversed()) : selected
                 for mode in order where !failed.contains(mode.rawValue) {
                     let started = DispatchTime.now().uptimeNanoseconds
-                    var row: [String: Any] = ["file": file.lastPathComponent, "mode": mode.rawValue, "run": run,
+                    var row: [String: Any] = ["file": "history-\(index + 1)", "mode": mode.rawValue, "run": run,
                                               "durationMs": audio.durationMs]
                     do {
                         let transport = TranscriptionTransportMetrics()
@@ -214,11 +214,10 @@ struct BenchmarkRunner {
                         row["originalBytes"] = result.metrics.audioBytes
                         row["uploadedBytes"] = result.metrics.uploadedBytes
                         row["format"] = result.metrics.uploadFormat
-                        row["text"] = result.text
                         row["status"] = "ok"
                     } catch {
                         row["status"] = "error"
-                        row["error"] = error.localizedDescription
+                        row["error"] = String(describing: type(of: error))
                         failed.insert(mode.rawValue)
                     }
                     let data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
@@ -284,18 +283,24 @@ struct BenchmarkRunner {
         }
     }
 
-    private func benchmarkAudioFiles() -> [URL] {
+    private func benchmarkAudioFiles() throws -> [URL] {
         let rawValue = environment["CHATTYPE_BENCHMARK_AUDIO_FILES"] ?? ""
-        return rawValue
+        let store = RecoveryStore(fileManager: fileManager)
+        return try rawValue
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-            .map { URL(fileURLWithPath: $0) }
+            .map { path in
+                guard let original = store.verifiedCompletedRecording(URL(fileURLWithPath: path)) else {
+                    throw BenchmarkError.invalidHistoryRecording
+                }
+                return original
+            }
     }
 
     private func recordedAudio(from fileURL: URL) throws -> RecordedAudio {
         guard fileManager.fileExists(atPath: fileURL.path) else {
-            throw BenchmarkError.unreadableAudioFile(fileURL.path)
+            throw BenchmarkError.unreadableAudioFile
         }
 
         let audioFile = try AVAudioFile(forReading: fileURL)
