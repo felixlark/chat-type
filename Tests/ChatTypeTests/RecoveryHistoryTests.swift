@@ -706,6 +706,20 @@ func historyUnreadableJournalsAreCountedOnceAndClearedAfterRepair() throws {
 }
 
 @Test
+func structurallyInvalidJournalIsCountedUnreadableWithoutPageVisit() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 12)
+    defer { fixture.remove() }
+    let damagedID = fixture.sortedIDs[2]
+    var object = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture.journalURL(damagedID))) as? [String: Any]
+    object?["audioFileName"] = nil
+    try JSONSerialization.data(withJSONObject: object ?? [:]).write(to: fixture.journalURL(damagedID))
+
+    let page = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    #expect(page.records.count == 10)
+    #expect(page.unreadableCount == 1)
+}
+
+@Test
 func historyIndexPreparationDistinguishesColdWarmAndStaleStates() throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 12)
     defer { fixture.remove() }

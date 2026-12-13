@@ -320,6 +320,7 @@ final class HistoryWorkspaceModel: ObservableObject {
             records.append(summary)
             records.sort { $0.timestamp > $1.timestamp }
             index = RecoveryHistoryIndex(records: records, unreadableCount: index.unreadableCount)
+            totalCount = max(totalCount, records.count)
         }
         if selectedRecordID == record.id {
             let knownAttemptIDs = Set(selectedRecord?.attempts?.map(\.id) ?? [])
@@ -411,7 +412,7 @@ struct HistoryWorkspaceView: View {
                 .controlSize(.large)
                 .disabled(model.isLoadingIndex)
                 .help("重新读取本地语音索引")
-                Text("\(model.totalCount) 条")
+                Text("\(max(model.totalCount, model.index.records.count)) 条")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.secondary)
                 Text("·").foregroundStyle(.tertiary)

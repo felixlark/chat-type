@@ -868,7 +868,8 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                     timestampSource = .indexed
                     unreadable = indexedEntry.unreadable
                 } else {
-                    let journalTimestamp = historyTimestamp(from: url)
+                    let timestampCheck = historyTimestampAndReadiness(from: url)
+                    let journalTimestamp = timestampCheck.timestamp
                     timestamp = journalTimestamp
                         ?? legacyRecords[id]?.timestamp
                         ?? audioDates[id]
@@ -876,7 +877,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                     timestampSource = journalTimestamp == nil
                         ? (legacyRecords[id] == nil ? .audioMetadata : .legacyIndex)
                         : .journal
-                    let fileUnreadable = journalTimestamp == nil
+                    let fileUnreadable = timestampCheck.unreadable
                     unreadable = fileUnreadable || (indexedEntry?.unreadable ?? false)
                 }
                 let effectiveModificationDate = modificationDate
@@ -1059,16 +1060,22 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     }
 
     private func historyTimestamp(from url: URL) -> Date? {
-        guard let data = try? Data(contentsOf: url),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            if (try? Data(contentsOf: url)) != nil {
-                historyReadStats.journalFilesRead += 1
-                historyReadStats.indexBuildJournalFilesRead += 1
-            }
-            return nil
+        historyTimestampAndReadiness(from: url).timestamp
+    }
+
+    private func historyTimestampAndReadiness(from url: URL) -> (timestamp: Date?, unreadable: Bool) {
+        guard let data = try? Data(contentsOf: url) else {
+            return (nil, true)
         }
         historyReadStats.indexBuildJournalFilesRead += 1
-        return historyDate(object["timestamp"])
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let timestamp = historyDate(object["timestamp"]),
+              let idString = object["id"] as? String,
+              UUID(uuidString: idString) != nil,
+              object["audioFileName"] is String else {
+            return (nil, true)
+        }
+        return (timestamp, false)
     }
 
     private func historySummaryRecord(from object: [String: Any]) -> RecoveryRecord? {
