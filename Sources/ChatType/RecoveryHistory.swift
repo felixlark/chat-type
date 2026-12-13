@@ -324,8 +324,19 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     private struct HistoryTimestampEntry: Codable, Sendable, Equatable {
         let id: UUID
         let timestamp: Date
-        let modificationDate: Date
+        let modificationTime: Double
         var unreadable: Bool = false
+
+        var modificationDate: Date {
+            Date(timeIntervalSinceReferenceDate: modificationTime)
+        }
+
+        init(id: UUID, timestamp: Date, modificationDate: Date, unreadable: Bool = false) {
+            self.id = id
+            self.timestamp = timestamp
+            self.modificationTime = modificationDate.timeIntervalSinceReferenceDate
+            self.unreadable = unreadable
+        }
     }
 
     init(fileManager: FileManager = .default, directoryURL: URL? = nil, retainedLimit: Int = 10,
@@ -535,6 +546,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         }
 
         let candidates = try loadHistoryCandidatesUnlocked()
+        unreadableJournalIDs = Set(candidates.filter(\.unreadable).map(\.id))
         let start: Int
         if let cursor {
             start = candidates.firstIndex {
@@ -759,26 +771,36 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             for url in urls where url.pathExtension.lowercased() == "json" {
                 guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
                 let modificationDate = journalEntries[id] ?? .distantPast
+                let indexedEntry = indexedTimestamps[id]
+                let timestampKnown = indexedEntry?.modificationDate == modificationDate
                 let timestamp = indexedTimestamps[id].flatMap { entry in
                     entry.modificationDate == modificationDate ? entry.timestamp : nil
                 } ?? historyTimestamp(from: url)
                     ?? legacyRecords[id]?.timestamp
                     ?? audioDates[id]
                     ?? .distantPast
-                let unreadable = indexedTimestamps[id].flatMap { entry in
+                let unreadable = indexedEntry.flatMap { entry in
                     entry.modificationDate == modificationDate ? entry.unreadable : nil
-                } ?? false
+                } ?? (timestampKnown ? false : false)
+                let effectiveModificationDate = indexedEntry?.modificationDate ?? modificationDate
+                if indexedTimestamps[id]?.modificationDate != modificationDate {
+                    updatedTimestamps[id] = HistoryTimestampEntry(
+                        id: id, timestamp: timestamp,
+                        modificationDate: effectiveModificationDate, unreadable: unreadable
+                    )
+                }
                 if indexedTimestamps[id]?.timestamp != timestamp
                     || indexedTimestamps[id]?.modificationDate != modificationDate
                     || indexedTimestamps[id]?.unreadable != unreadable {
                     updatedTimestamps[id] = HistoryTimestampEntry(
-                        id: id, timestamp: timestamp, modificationDate: modificationDate, unreadable: unreadable
+                        id: id, timestamp: timestamp,
+                        modificationDate: effectiveModificationDate, unreadable: unreadable
                     )
                 }
                 byID[id] = HistoryCandidate(
                     id: id,
                     timestamp: timestamp,
-                    modificationDate: modificationDate,
+                    modificationDate: effectiveModificationDate,
                     unreadable: unreadable,
                     sortID: id.uuidString,
                     journalURL: url,
@@ -806,14 +828,12 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
     private func loadHistoryTimestampIndex() -> [UUID: HistoryTimestampEntry] {
         guard let data = try? Data(contentsOf: historyTimestampIndexURL),
-              let entries = try? JSONDecoder().decode([HistoryTimestampEntry].self, from: data) else { return [:] }
+              let entries = try? timestampIndexDecoder.decode([HistoryTimestampEntry].self, from: data) else { return [:] }
         return Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
     }
 
     private func saveHistoryTimestampIndex(_ entries: [UUID: HistoryTimestampEntry]) {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(Array(entries.values)),
+        guard let data = try? timestampIndexEncoder.encode(Array(entries.values)),
               fileManager.createFile(atPath: historyTimestampIndexURL.path, contents: data,
                                      attributes: [.posixPermissions: 0o600]) else { return }
         try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyTimestampIndexURL.path)
@@ -828,6 +848,18 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         saveHistoryTimestampIndex(entries)
         unreadableJournalIDs.remove(id)
         historyCandidateCache = nil
+    }
+
+    private nonisolated var timestampIndexDecoder: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+
+    private nonisolated var timestampIndexEncoder: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
     }
 
     private func markHistoryUnreadable(_ id: UUID) {

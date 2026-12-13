@@ -130,61 +130,68 @@ final class HistoryWorkspaceModel: ObservableObject {
         criteriaTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, let self else { return }
-            self.refreshIndex()
+            self.indexGeneration = UUID()
+            self.loadIndex(generation: self.indexGeneration)
         }
     }
 
-    func refreshIndex() {
-        criteriaTask?.cancel()
-        indexGeneration = UUID()
-        let generation = indexGeneration
-        isLoadingIndex = true
-        isLoadingOlder = false
-        indexError = nil
-        loadOlderError = nil
-        nextCursor = nil
-        hasMore = false
+    private func loadIndex(generation: UUID) {
         let loader = onLoadPage
         let filter = filter
         let query = query
         indexTask?.cancel()
         olderTask?.cancel()
         olderTask = nil
-        indexTask = Task { [weak self] in
-            let result = await Task.detached(priority: .utility) {
-                Result { try loader(Self.pageSize, nil, filter, query) }
-            }.value
-            guard let self, self.indexGeneration == generation else { return }
-            self.isLoadingIndex = false
-            switch result {
-            case .success(let loaded):
-                var records = loaded.records
-                for (id, summary) in self.pendingRecordUpdates {
-                    records.removeAll { $0.id == id }
-                    records.append(summary)
-                }
-                records.sort { $0.timestamp > $1.timestamp }
-                self.pendingRecordUpdates.removeAll()
-                self.index = RecoveryHistoryIndex(records: records, unreadableCount: loaded.unreadableCount)
-                self.totalCount = loaded.totalCount
-                self.nextCursor = loaded.nextCursor
-                self.hasMore = loaded.hasMore
-                self.indexError = nil
-                let selectedStillExists = records.contains { $0.id == self.selectedRecordID }
-                if !selectedStillExists {
-                    self.selectedRecord = nil
-                    self.selectedAttemptID = nil
-                    self.selectedRecordID = records.first?.id
-                    if let id = self.selectedRecordID {
-                        self.loadRecord(id: id)
-                    }
-                } else {
-                    self.reconcileSelection()
-                }
-            case .failure(let error):
-                self.indexError = error.localizedDescription
-            }
+        let worker = Task.detached(priority: .utility) {
+            Result { try loader(Self.pageSize, nil, filter, query) }
         }
+        indexTask = Task { [weak self] in
+            let result = await worker.value
+            guard let self, self.indexGeneration == generation else { return }
+            self.applyIndexResult(result)
+        }
+    }
+
+    private func applyIndexResult(_ result: Result<RecoveryHistoryIndexPage, Error>) {
+        isLoadingIndex = false
+        switch result {
+        case .success(let loaded):
+            var records = loaded.records
+            for (id, summary) in pendingRecordUpdates {
+                records.removeAll { $0.id == id }
+                records.append(summary)
+            }
+            records.sort { $0.timestamp > $1.timestamp }
+            pendingRecordUpdates.removeAll()
+            index = RecoveryHistoryIndex(records: records, unreadableCount: loaded.unreadableCount)
+            totalCount = loaded.totalCount
+            nextCursor = loaded.nextCursor
+            hasMore = loaded.hasMore
+            indexError = nil
+            let selectedStillExists = records.contains { $0.id == selectedRecordID }
+            if !selectedStillExists {
+                selectedRecord = nil
+                selectedAttemptID = nil
+                selectedRecordID = records.first?.id
+                if let id = selectedRecordID { loadRecord(id: id) }
+            } else {
+                reconcileSelection()
+            }
+        case .failure(let error):
+            indexError = error.localizedDescription
+        }
+    }
+
+    func refreshIndex() {
+        criteriaTask?.cancel()
+        indexGeneration = UUID()
+        isLoadingIndex = true
+        isLoadingOlder = false
+        indexError = nil
+        loadOlderError = nil
+        nextCursor = nil
+        hasMore = false
+        loadIndex(generation: indexGeneration)
     }
 
     func loadOlder() {

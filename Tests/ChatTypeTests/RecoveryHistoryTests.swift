@@ -670,10 +670,6 @@ func historyUnreadableJournalsAreCountedOnceAndClearedAfterRepair() throws {
     }
 
     try original.write(to: damagedURL)
-    try FileManager.default.setAttributes(
-        [.modificationDate: Date(timeIntervalSince1970: 1_600_000_001)],
-        ofItemAtPath: damagedURL.path
-    )
     let repaired = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
     #expect(repaired.unreadableCount == 0)
 }
