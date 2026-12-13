@@ -119,7 +119,7 @@ func historySearchText(record: RecoveryRecord, locale: Locale = .current) -> Str
     let fields: [String?] = [
         record.asrText,
         record.polishText,
-        record.errorMessage,
+        SensitiveTextRedactor.redact(record.errorMessage),
         record.appName,
         record.outcome,
         record.attempts?.flatMap { attempt in
@@ -615,6 +615,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         filter: HistoryFilter,
         query: String
     ) throws -> RecoveryHistoryIndexPage {
+        try Task.checkCancellation()
         lock.lock(); defer { lock.unlock() }
         guard limit > 0 else {
             return RecoveryHistoryIndexPage(records: [], totalCount: 0, unreadableCount: unreadableJournals, nextCursor: nil)
@@ -641,6 +642,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         var lastExamined: Int?
         if start < candidates.count {
             for index in start..<candidates.count {
+                try Task.checkCancellation()
                 lastExamined = index
                 let candidate = candidates[index]
                 if candidate.unreadable {
@@ -782,6 +784,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     }
 
     private func loadHistoryCandidatesUnlocked() throws -> [HistoryCandidate] {
+        try Task.checkCancellation()
         let audioDate = try? audioDirectoryURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         let legacyIndexURL = directoryURL.appendingPathComponent("recovery-history.jsonl")
         let legacyDate = try? legacyIndexURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
@@ -860,6 +863,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 options: [.skipsHiddenFiles]
             )
             for url in urls where url.pathExtension.lowercased() == "json" {
+                try Task.checkCancellation()
                 guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
                 let modificationDate = journalEntries[id] ?? .distantPast
                 let indexedEntry = indexedTimestamps[id]
@@ -1077,6 +1081,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let timestamp = historyDate(object["timestamp"]),
               let idString = object["id"] as? String,
+              idString.caseInsensitiveCompare(url.deletingPathExtension().lastPathComponent) == .orderedSame,
               UUID(uuidString: idString) != nil,
               object["audioFileName"] is String else {
             return (nil, true)

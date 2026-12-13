@@ -720,6 +720,40 @@ func structurallyInvalidJournalIsCountedUnreadableWithoutPageVisit() throws {
 }
 
 @Test
+func mismatchedJournalIDIsCountedUnreadableWithoutPageVisit() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 12)
+    defer { fixture.remove() }
+    let damagedID = fixture.sortedIDs[2]
+    var object = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture.journalURL(damagedID))) as? [String: Any]
+    object?["id"] = UUID().uuidString
+    try JSONSerialization.data(withJSONObject: object ?? [:]).write(to: fixture.journalURL(damagedID))
+
+    let page = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    #expect(page.records.count == 10)
+    #expect(page.unreadableCount == 1)
+}
+
+@Test
+func historySearchTextRedactsSensitiveErrors() throws {
+    let id = UUID()
+    let record = RecoveryRecord(
+        id: id,
+        timestamp: Date(timeIntervalSince1970: 1_700_000_000),
+        audioFileName: "\(id.uuidString).wav",
+        audioDurationMs: 1_000,
+        asrText: nil,
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "error",
+        errorMessage: "request failed with sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    )
+    let text = historySearchText(record: record, locale: Locale(identifier: "en_US"))
+    #expect(!text.contains("sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+    #expect(text.contains("已隐藏"))
+}
+
+@Test
 func historyIndexPreparationDistinguishesColdWarmAndStaleStates() throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 12)
     defer { fixture.remove() }
