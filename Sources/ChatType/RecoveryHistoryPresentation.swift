@@ -785,53 +785,7 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
         } else {
             stageStates = Array(repeating: .unavailable, count: HistoryStagePosition.allCases.count)
         }
-        var calendar = Calendar.current
-        calendar.locale = locale
-        let parts = calendar.dateComponents(
-            [.year, .month, .day, .hour, .minute],
-            from: timestamp
-        )
-        let year = parts.year ?? 0
-        let month = parts.month ?? 0
-        let day = parts.day ?? 0
-        let hour = parts.hour ?? 0
-        let minute = parts.minute ?? 0
-        let paddedMonth = month < 10 ? "0\(month)" : "\(month)"
-        let paddedDay = day < 10 ? "0\(day)" : "\(day)"
-        let paddedHour = hour < 10 ? "0\(hour)" : "\(hour)"
-        let paddedMinute = minute < 10 ? "0\(minute)" : "\(minute)"
-        let localizedDate = timestamp.formatted(
-            Date.FormatStyle(date: .numeric, time: .shortened, locale: locale)
-        )
-        let abbreviatedDate = timestamp.formatted(
-            .dateTime.month(.abbreviated).day().year().hour().minute().locale(locale)
-        )
-        let dateText = [
-            localizedDate,
-            abbreviatedDate,
-            "\(year)-\(paddedMonth)-\(paddedDay) \(paddedHour):\(paddedMinute)",
-            "\(year)/\(paddedMonth)/\(paddedDay)",
-            "\(year)年\(month)月\(day)日",
-            "\(year)\(paddedMonth)\(paddedDay)"
-        ]
-        searchableText = ([
-            record.asrText,
-            record.polishText,
-            SensitiveTextRedactor.redact(record.errorMessage),
-            record.appName,
-            record.attempts?.flatMap { attempt in
-                [
-                    attempt.stages.asrText,
-                    attempt.stages.polishInput,
-                    attempt.stages.polishOutput,
-                    attempt.stages.correctionInput,
-                    attempt.stages.finalText
-                ].compactMap { $0 }
-            }.joined(separator: "\n")
-        ] + dateText)
-        .compactMap { $0 }
-        .joined(separator: "\n")
-        .lowercased()
+        searchableText = historySearchText(record: record, locale: locale)
     }
 }
 

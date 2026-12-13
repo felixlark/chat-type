@@ -85,6 +85,7 @@ struct PreferencesView: View {
     let onImportWeixinRemarks: () async -> Result<TerminologyImportResult, any Error>
     let onLoadHistoryPage: @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage
     let onLoadHistoryRecord: @Sendable (UUID) throws -> RecoveryRecord?
+    let onPrepareHistoryIndex: @Sendable () throws -> Void
     let recoveryDirectoryURL: URL
     let onRetryRecoveryRecord: (RecoveryRecord, UUID?) -> Void
     let onReprocessRecoveryRecord: (RecoveryRecord, UUID?) -> Void
@@ -101,6 +102,7 @@ struct PreferencesView: View {
         onImportWeixinRemarks: @escaping () async -> Result<TerminologyImportResult, any Error>,
         onLoadHistoryPage: @escaping @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage,
         onLoadHistoryRecord: @escaping @Sendable (UUID) throws -> RecoveryRecord?,
+        onPrepareHistoryIndex: @escaping @Sendable () throws -> Void = {},
         recoveryDirectoryURL: URL,
         onRetryRecoveryRecord: @escaping (RecoveryRecord, UUID?) -> Void,
         onReprocessRecoveryRecord: @escaping (RecoveryRecord, UUID?) -> Void,
@@ -126,7 +128,8 @@ struct PreferencesView: View {
         _historyWorkspace = StateObject(wrappedValue: HistoryWorkspaceModel(
             recoveryDirectoryURL: recoveryDirectoryURL,
             onLoadPage: onLoadHistoryPage,
-            onLoadRecord: onLoadHistoryRecord
+            onLoadRecord: onLoadHistoryRecord,
+            onPrepareIndex: onPrepareHistoryIndex
         ))
         _copiedDeviceCode = State(initialValue: nil)
         _selectedSection = State(initialValue: focusRecoveryHistory ? .recovery : .account)
@@ -136,6 +139,7 @@ struct PreferencesView: View {
         self.onImportWeixinRemarks = onImportWeixinRemarks
         self.onLoadHistoryPage = onLoadHistoryPage
         self.onLoadHistoryRecord = onLoadHistoryRecord
+        self.onPrepareHistoryIndex = onPrepareHistoryIndex
         self.recoveryDirectoryURL = recoveryDirectoryURL
         self.onRetryRecoveryRecord = onRetryRecoveryRecord
         self.onReprocessRecoveryRecord = onReprocessRecoveryRecord

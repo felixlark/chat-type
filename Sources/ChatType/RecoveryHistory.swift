@@ -106,6 +106,41 @@ struct RecoveryHistoryMatch: Sendable, Equatable {
     let text: String
 }
 
+func historySearchText(record: RecoveryRecord, locale: Locale = .current) -> String {
+    let year = Calendar.current.component(.year, from: record.timestamp)
+    let month = Calendar.current.component(.month, from: record.timestamp)
+    let day = Calendar.current.component(.day, from: record.timestamp)
+    let hour = Calendar.current.component(.hour, from: record.timestamp)
+    let minute = Calendar.current.component(.minute, from: record.timestamp)
+    let paddedMonth = String(format: "%02d", month)
+    let paddedDay = String(format: "%02d", day)
+    let paddedHour = String(format: "%02d", hour)
+    let paddedMinute = String(format: "%02d", minute)
+    let fields: [String?] = [
+        record.asrText,
+        record.polishText,
+        record.errorMessage,
+        record.appName,
+        record.outcome,
+        record.attempts?.flatMap { attempt in
+            [
+                attempt.stages.asrText,
+                attempt.stages.polishInput,
+                attempt.stages.polishOutput,
+                attempt.stages.correctionInput,
+                attempt.stages.finalText
+            ].compactMap { $0 }
+        }.joined(separator: "\n"),
+        record.timestamp.formatted(Date.FormatStyle(date: .numeric, time: .shortened, locale: locale)),
+        record.timestamp.formatted(.dateTime.month(.abbreviated).day().year().hour().minute().locale(locale)),
+        "\(year)-\(paddedMonth)-\(paddedDay) \(paddedHour):\(paddedMinute)",
+        "\(year)/\(paddedMonth)/\(paddedDay)",
+        "\(year)年\(month)月\(day)日",
+        "\(year)\(paddedMonth)\(paddedDay)"
+    ]
+    return fields.compactMap { $0 }.joined(separator: "\n").lowercased()
+}
+
 enum RecoveryHistoryKind: String, CaseIterable, Identifiable, Sendable {
     case audio
     case asr
@@ -586,10 +621,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         }
 
         let candidates = try loadHistoryCandidatesUnlocked()
-        unreadableJournalIDs.formIntersection(Set(candidates.map(\.id)))
-        for candidate in candidates where candidate.unreadable {
-            unreadableJournalIDs.insert(candidate.id)
-        }
+        unreadableJournalIDs = Set(candidates.filter(\.unreadable).map(\.id))
         let start: Int
         if let cursor {
             start = candidates.firstIndex {
@@ -970,13 +1002,14 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
     private func historyRecord(for candidate: HistoryCandidate) throws -> RecoveryRecord {
         if let journalURL = candidate.journalURL {
-            guard let data = try? Data(contentsOf: journalURL),
+            let data = try? Data(contentsOf: journalURL)
+            historyReadStats.journalFilesRead += 1
+            guard let data,
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let record = historySummaryRecord(from: object),
                   record.id == candidate.id else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            historyReadStats.journalFilesRead += 1
             return record
         }
         guard let legacyRecord = candidate.legacyRecord else {
@@ -987,31 +1020,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
     private nonisolated func historyMatches(record: RecoveryRecord, query: String) -> Bool {
         guard !query.isEmpty else { return true }
-        let fields: [String?] = [
-            record.asrText,
-            record.polishText,
-            record.errorMessage,
-            record.appName,
-            record.outcome,
-            record.attempts?.flatMap { attempt in
-                [
-                    attempt.stages.asrText,
-                    attempt.stages.polishInput,
-                    attempt.stages.polishOutput,
-                    attempt.stages.correctionInput,
-                    attempt.stages.finalText
-                ].compactMap { $0 }
-            }.joined(separator: "\n")
-        ]
-        if fields.compactMap({ $0 }).joined(separator: "\n").lowercased().contains(query) {
-            return true
-        }
-        let dateText = [
-            record.timestamp.formatted(date: .numeric, time: .shortened),
-            record.timestamp.formatted(.dateTime.month(.abbreviated).day().year().hour().minute()),
-            "\(record.timestamp.formatted(.iso8601))"
-        ].joined(separator: "\n").lowercased()
-        return dateText.contains(query)
+        return historySearchText(record: record).contains(query)
     }
 
     private func loadHistorySummaryRecordsUnlocked() throws -> ([RecoveryRecord], Set<UUID>) {
@@ -1051,7 +1060,13 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
     private func historyTimestamp(from url: URL) -> Date? {
         guard let data = try? Data(contentsOf: url),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            if (try? Data(contentsOf: url)) != nil {
+                historyReadStats.journalFilesRead += 1
+                historyReadStats.indexBuildJournalFilesRead += 1
+            }
+            return nil
+        }
         historyReadStats.indexBuildJournalFilesRead += 1
         return historyDate(object["timestamp"])
     }

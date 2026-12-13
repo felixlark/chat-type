@@ -665,6 +665,13 @@ func historySearchMatchesDisplayedLocalizedDates() throws {
             locale: locale
         )
         #expect(localizedSummary.searchableText.contains(formatted.lowercased()))
+        let chineseDate = "\(Calendar.current.component(.year, from: summary.timestamp))年\(Calendar.current.component(.month, from: summary.timestamp))月\(Calendar.current.component(.day, from: summary.timestamp))日"
+        #expect(localizedSummary.searchableText.contains(chineseDate.lowercased()))
+        let matchingIDs = try (0..<3).compactMap { _ in
+            try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: chineseDate)
+                .records.first?.id
+        }
+        #expect(matchingIDs.contains(summary.id))
         let abbreviatedSearchText = abbreviated.lowercased()
         #expect(localizedSummary.searchableText.contains(abbreviatedSearchText))
         #expect(try fixture.store.loadHistoryPage(limit: 1, after: nil, filter: .all, query: "").records.count == 1)

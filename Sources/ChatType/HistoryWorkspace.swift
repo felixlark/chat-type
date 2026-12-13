@@ -60,6 +60,7 @@ final class HistoryWorkspaceModel: ObservableObject {
 
     private let recoveryDirectoryURL: URL
     private let onLoadPage: @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage
+    private let onPrepareIndex: @Sendable () throws -> Void
     private let onLoadRecord: @Sendable (UUID) throws -> RecoveryRecord?
     private var indexTask: Task<Void, Never>?
     private var olderTask: Task<Void, Never>?
@@ -74,11 +75,13 @@ final class HistoryWorkspaceModel: ObservableObject {
     init(
         recoveryDirectoryURL: URL,
         onLoadPage: @escaping @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage,
-        onLoadRecord: @escaping @Sendable (UUID) throws -> RecoveryRecord?
+        onLoadRecord: @escaping @Sendable (UUID) throws -> RecoveryRecord?,
+        onPrepareIndex: @escaping @Sendable () throws -> Void = {}
     ) {
         self.recoveryDirectoryURL = recoveryDirectoryURL
         self.onLoadPage = onLoadPage
         self.onLoadRecord = onLoadRecord
+        self.onPrepareIndex = onPrepareIndex
     }
 
     var filteredRecords: [RecoveryHistorySummary] {
@@ -117,6 +120,7 @@ final class HistoryWorkspaceModel: ObservableObject {
     func activate() {
         guard !hasActivated else { return }
         hasActivated = true
+        try? onPrepareIndex()
         refreshIndex()
     }
 
