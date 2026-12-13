@@ -101,6 +101,11 @@ struct RecoveryHistoryIndexPreparation: Sendable, Equatable {
     let usedIndex: Bool
 }
 
+struct RecoveryHistoryMatch: Sendable, Equatable {
+    let outcome: String
+    let text: String
+}
+
 enum RecoveryHistoryKind: String, CaseIterable, Identifiable, Sendable {
     case audio
     case asr
@@ -605,18 +610,22 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                     unreadableJournalIDs.insert(candidate.id)
                     continue
                 }
-                guard let summary = try? historySummaryRecord(for: candidate) else {
+                guard let record = try? historyRecord(for: candidate) else {
                     unreadableJournalIDs.insert(candidate.id)
                     markHistoryUnreadable(candidate.id)
                     continue
                 }
                 unreadableJournalIDs.remove(candidate.id)
-                guard filter.includes(summary),
-                      needle.isEmpty
-                        || summary.searchableText.contains(needle)
-                        || (summary.appName?.lowercased().contains(needle) ?? false) else {
+                guard filter.includes(outcome: record.outcome),
+                      needle.isEmpty || historyMatches(record: record, query: needle) else {
                     continue
                 }
+                let summary = RecoveryHistorySummary(
+                    record: record,
+                    recoveryDirectoryURL: directoryURL,
+                    audioAvailable: candidate.audioAvailable
+                )
+                historyReadStats.summaryRecordsRead += 1
                 records.append(summary)
                 if records.count == limit { break }
             }
@@ -902,8 +911,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
     private func saveHistoryTimestampIndex(_ entries: [UUID: HistoryTimestampEntry], synchronize: Bool = true) {
         guard let data = try? timestampIndexEncoder.encode(Array(entries.values)),
-              fileManager.createFile(atPath: historyTimestampIndexURL.path, contents: data,
-                                     attributes: [.posixPermissions: 0o600]) else { return }
+              (try? data.write(to: historyTimestampIndexURL, options: .atomic)) != nil else { return }
         try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyTimestampIndexURL.path)
         if synchronize { try? Self.synchronize(historyTimestampIndexURL) }
     }
@@ -951,27 +959,59 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     }
 
     private func historySummaryRecord(for candidate: HistoryCandidate) throws -> RecoveryHistorySummary {
-        let record: RecoveryRecord
-        if let journalURL = candidate.journalURL {
-            guard let data = try? Data(contentsOf: journalURL),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let summaryRecord = historySummaryRecord(from: object),
-                  summaryRecord.id == candidate.id else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
-            historyReadStats.journalFilesRead += 1
-            record = summaryRecord
-        } else if let legacyRecord = candidate.legacyRecord {
-            record = legacyRecord
-        } else {
-            throw CocoaError(.fileNoSuchFile)
-        }
+        let record = try historyRecord(for: candidate)
         historyReadStats.summaryRecordsRead += 1
         return RecoveryHistorySummary(
             record: record,
             recoveryDirectoryURL: directoryURL,
             audioAvailable: candidate.audioAvailable
         )
+    }
+
+    private func historyRecord(for candidate: HistoryCandidate) throws -> RecoveryRecord {
+        if let journalURL = candidate.journalURL {
+            guard let data = try? Data(contentsOf: journalURL),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let record = historySummaryRecord(from: object),
+                  record.id == candidate.id else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            historyReadStats.journalFilesRead += 1
+            return record
+        }
+        guard let legacyRecord = candidate.legacyRecord else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return legacyRecord
+    }
+
+    private nonisolated func historyMatches(record: RecoveryRecord, query: String) -> Bool {
+        guard !query.isEmpty else { return true }
+        let fields: [String?] = [
+            record.asrText,
+            record.polishText,
+            record.errorMessage,
+            record.appName,
+            record.outcome,
+            record.attempts?.flatMap { attempt in
+                [
+                    attempt.stages.asrText,
+                    attempt.stages.polishInput,
+                    attempt.stages.polishOutput,
+                    attempt.stages.correctionInput,
+                    attempt.stages.finalText
+                ].compactMap { $0 }
+            }.joined(separator: "\n")
+        ]
+        if fields.compactMap({ $0 }).joined(separator: "\n").lowercased().contains(query) {
+            return true
+        }
+        let dateText = [
+            record.timestamp.formatted(date: .numeric, time: .shortened),
+            record.timestamp.formatted(.dateTime.month(.abbreviated).day().year().hour().minute()),
+            "\(record.timestamp.formatted(.iso8601))"
+        ].joined(separator: "\n").lowercased()
+        return dateText.contains(query)
     }
 
     private func loadHistorySummaryRecordsUnlocked() throws -> ([RecoveryRecord], Set<UUID>) {

@@ -18,13 +18,17 @@ enum HistoryFilter: String, CaseIterable, Identifiable, Sendable {
     }
 
     func includes(_ summary: RecoveryHistorySummary) -> Bool {
+        includes(outcome: summary.outcome)
+    }
+
+    func includes(outcome: String) -> Bool {
         switch self {
         case .all:
             return true
         case .output:
-            return ["pasted", "clipboard"].contains(summary.outcome)
+            return ["pasted", "clipboard"].contains(outcome)
         case .anomaly:
-            return ["error", "readyToInject", "outputUnknown", "interrupted", "cancelled"].contains(summary.outcome)
+            return ["error", "readyToInject", "outputUnknown", "interrupted", "cancelled"].contains(outcome)
         }
     }
 }
@@ -170,7 +174,9 @@ final class HistoryWorkspaceModel: ObservableObject {
             var records = loaded.records
             for (id, summary) in pendingRecordUpdates {
                 records.removeAll { $0.id == id }
-                records.append(summary)
+                if matches(summary) {
+                    records.append(summary)
+                }
             }
             records.sort { $0.timestamp > $1.timestamp }
             pendingRecordUpdates.removeAll()
