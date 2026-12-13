@@ -748,7 +748,12 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
         HistoryRecordPresentation.formatDuration(audioDurationMs)
     }
 
-    init(record: RecoveryRecord, recoveryDirectoryURL: URL, audioAvailable: Bool? = nil) {
+    init(
+        record: RecoveryRecord,
+        recoveryDirectoryURL: URL,
+        audioAvailable: Bool? = nil,
+        locale: Locale = .current
+    ) {
         id = record.id
         timestamp = record.timestamp
         audioFileName = record.audioFileName
@@ -780,7 +785,8 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
         } else {
             stageStates = Array(repeating: .unavailable, count: HistoryStagePosition.allCases.count)
         }
-        let calendar = Calendar.current
+        var calendar = Calendar.current
+        calendar.locale = locale
         let parts = calendar.dateComponents(
             [.year, .month, .day, .hour, .minute],
             from: timestamp
@@ -794,9 +800,11 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
         let paddedDay = day < 10 ? "0\(day)" : "\(day)"
         let paddedHour = hour < 10 ? "0\(hour)" : "\(hour)"
         let paddedMinute = minute < 10 ? "0\(minute)" : "\(minute)"
-        let localizedDate = timestamp.formatted(date: .numeric, time: .shortened)
+        let localizedDate = timestamp.formatted(
+            Date.FormatStyle(date: .numeric, time: .shortened, locale: locale)
+        )
         let abbreviatedDate = timestamp.formatted(
-            .dateTime.month(.abbreviated).day().year().hour().minute()
+            .dateTime.month(.abbreviated).day().year().hour().minute().locale(locale)
         )
         let dateText = [
             localizedDate,

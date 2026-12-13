@@ -313,6 +313,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     private var historyReadStats = RecoveryHistoryReadStats()
     private var unreadableJournalIDs = Set<UUID>()
     private var historyCandidateCache: HistoryCandidateCache?
+    private var timestampIndexIsReady = false
     private let logger = Logger(subsystem: AppIdentity.loggingSubsystem, category: "Recovery")
 
     private var unreadableJournals: Int { unreadableJournalIDs.count }
@@ -773,16 +774,18 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 let modificationDate = journalEntries[id] ?? .distantPast
                 let indexedEntry = indexedTimestamps[id]
                 let timestampKnown = indexedEntry?.modificationDate == modificationDate
-                let timestamp = indexedTimestamps[id].flatMap { entry in
-                    entry.modificationDate == modificationDate ? entry.timestamp : nil
-                } ?? historyTimestamp(from: url)
+                let fallbackTimestamp = timestampIndexIsReady
+                    ? nil
+                    : (historyTimestamp(from: url) ?? legacyRecords[id]?.timestamp ?? audioDates[id])
+                let timestamp = indexedEntry?.timestamp
+                    ?? fallbackTimestamp
                     ?? legacyRecords[id]?.timestamp
                     ?? audioDates[id]
                     ?? .distantPast
                 let unreadable = indexedEntry.flatMap { entry in
                     entry.modificationDate == modificationDate ? entry.unreadable : nil
                 } ?? (timestampKnown ? false : false)
-                let effectiveModificationDate = indexedEntry?.modificationDate ?? modificationDate
+                let effectiveModificationDate = modificationDate
                 if indexedTimestamps[id]?.modificationDate != modificationDate {
                     updatedTimestamps[id] = HistoryTimestampEntry(
                         id: id, timestamp: timestamp,
@@ -829,6 +832,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     private func loadHistoryTimestampIndex() -> [UUID: HistoryTimestampEntry] {
         guard let data = try? Data(contentsOf: historyTimestampIndexURL),
               let entries = try? timestampIndexDecoder.decode([HistoryTimestampEntry].self, from: data) else { return [:] }
+        timestampIndexIsReady = true
         return Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
     }
 
@@ -836,6 +840,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         guard let data = try? timestampIndexEncoder.encode(Array(entries.values)),
               fileManager.createFile(atPath: historyTimestampIndexURL.path, contents: data,
                                      attributes: [.posixPermissions: 0o600]) else { return }
+        timestampIndexIsReady = true
         try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyTimestampIndexURL.path)
         try? Self.synchronize(historyTimestampIndexURL)
     }

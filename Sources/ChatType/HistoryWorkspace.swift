@@ -127,6 +127,7 @@ final class HistoryWorkspaceModel: ObservableObject {
         guard query != value else { return }
         query = value
         criteriaTask?.cancel()
+        prepareForNewIndexLoad()
         criteriaTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, let self else { return }
@@ -150,6 +151,16 @@ final class HistoryWorkspaceModel: ObservableObject {
             guard let self, self.indexGeneration == generation else { return }
             self.applyIndexResult(result)
         }
+    }
+
+    private func prepareForNewIndexLoad() {
+        indexGeneration = UUID()
+        isLoadingIndex = true
+        isLoadingOlder = false
+        indexError = nil
+        loadOlderError = nil
+        nextCursor = nil
+        hasMore = false
     }
 
     private func applyIndexResult(_ result: Result<RecoveryHistoryIndexPage, Error>) {
@@ -184,13 +195,7 @@ final class HistoryWorkspaceModel: ObservableObject {
 
     func refreshIndex() {
         criteriaTask?.cancel()
-        indexGeneration = UUID()
-        isLoadingIndex = true
-        isLoadingOlder = false
-        indexError = nil
-        loadOlderError = nil
-        nextCursor = nil
-        hasMore = false
+        prepareForNewIndexLoad()
         loadIndex(generation: indexGeneration)
     }
 

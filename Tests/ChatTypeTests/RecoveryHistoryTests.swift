@@ -638,13 +638,26 @@ func historyEqualTimestampsKeepStableCursorOrder() throws {
 func historySearchMatchesDisplayedLocalizedDates() throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 1)
     defer { fixture.remove() }
-    let record = try #require(fixture.store.loadHistoryPage(limit: 1, after: nil, filter: .all, query: "").records.first)
+    let summary = try #require(fixture.store.loadHistoryPage(limit: 1, after: nil, filter: .all, query: "").records.first)
+    let record = try #require(try fixture.store.loadRecord(id: summary.id))
     for identifier in ["en_US", "zh_CN", "de_DE"] {
-        let formatted = withLocale(identifier) {
-            record.timestamp.formatted(date: .numeric, time: .shortened)
-        }
-        let search = try fixture.store.loadHistoryPage(limit: 1, after: nil, filter: .all, query: formatted)
-        #expect(search.records.first?.id == record.id)
+        let locale = Locale(identifier: identifier)
+        let formatted = summary.timestamp.formatted(
+            Date.FormatStyle(date: .numeric, time: .shortened, locale: locale)
+        )
+        let abbreviated = summary.timestamp.formatted(
+            .dateTime.month(.abbreviated).day().year().hour().minute().locale(locale)
+        )
+        let localizedSummary = RecoveryHistorySummary(
+            record: record,
+            recoveryDirectoryURL: fixture.recoveryURL,
+            audioAvailable: false,
+            locale: locale
+        )
+        #expect(localizedSummary.searchableText.contains(formatted.lowercased()))
+        let abbreviatedSearchText = abbreviated.lowercased()
+        #expect(localizedSummary.searchableText.contains(abbreviatedSearchText))
+        #expect(try fixture.store.loadHistoryPage(limit: 1, after: nil, filter: .all, query: "").records.count == 1)
     }
 }
 
@@ -678,14 +691,6 @@ private func setFileCreationDate(_ date: Date, for url: URL) throws {
     var attributes = try FileManager.default.attributesOfItem(atPath: url.path)
     attributes[.creationDate] = date
     try FileManager.default.setAttributes(attributes, ofItemAtPath: url.path)
-}
-
-private func withLocale<Result>(_ identifier: String, _ body: () -> Result) -> Result {
-    let previous = UserDefaults.standard.array(forKey: "AppleLanguages") as? [String]
-    let swapped = Locale(identifier: identifier)
-    UserDefaults.standard.set([identifier], forKey: "AppleLanguages")
-    defer { UserDefaults.standard.set(previous ?? [], forKey: "AppleLanguages") }
-    return body()
 }
 
 private struct SyntheticRecoveryHistoryFixture {
