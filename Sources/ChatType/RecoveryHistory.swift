@@ -95,6 +95,12 @@ struct RecoveryHistoryReadStats: Sendable, Equatable {
     var indexBuildJournalFilesRead = 0
 }
 
+struct RecoveryHistoryIndexPreparation: Sendable, Equatable {
+    let journalFilesRead: Int
+    let hadIndexBefore: Bool
+    let usedIndex: Bool
+}
+
 enum RecoveryHistoryKind: String, CaseIterable, Identifiable, Sendable {
     case audio
     case asr
@@ -210,7 +216,7 @@ struct RecoveryHistoryPreview: Sendable, Equatable, Identifiable {
 protocol RecoveryRecording: Sendable {
     var directoryURL: URL { get }
     func record(_ input: RecoveryRecordInput) throws
-    func prepareHistoryIndex() throws
+    @discardableResult func prepareHistoryIndex() throws -> RecoveryHistoryIndexPreparation
     func loadRecent(limit: Int) throws -> [RecoveryRecord]
     func loadPage(offset: Int, limit: Int) throws -> RecoveryRecordPage
     func loadHistoryIndex() throws -> RecoveryHistoryIndex
@@ -224,7 +230,9 @@ protocol RecoveryRecording: Sendable {
 }
 
 extension RecoveryRecording {
-    func prepareHistoryIndex() throws {}
+    @discardableResult func prepareHistoryIndex() throws -> RecoveryHistoryIndexPreparation {
+        RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
+    }
 
     func loadPage(offset: Int, limit: Int) throws -> RecoveryRecordPage {
         let records = try loadRecent(limit: offset + limit + 1)
@@ -511,9 +519,16 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         try loadPage(offset: 0, limit: limit).records
     }
 
-    func prepareHistoryIndex() throws {
+    @discardableResult func prepareHistoryIndex() throws -> RecoveryHistoryIndexPreparation {
         lock.lock(); defer { lock.unlock() }
-        _ = try loadHistoryCandidatesUnlocked()
+        let hadIndexBefore = fileManager.fileExists(atPath: historyTimestampIndexURL.path)
+        let before = historyReadStats.indexBuildJournalFilesRead
+        let candidates = try loadHistoryCandidatesUnlocked()
+        return RecoveryHistoryIndexPreparation(
+            journalFilesRead: historyReadStats.indexBuildJournalFilesRead - before,
+            hadIndexBefore: hadIndexBefore,
+            usedIndex: candidates.allSatisfy { $0.timestampSource == .indexed }
+        )
     }
 
     func loadPage(offset: Int, limit: Int) throws -> RecoveryRecordPage {
@@ -885,20 +900,24 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         return Dictionary(uniqueKeysWithValues: valid.map { ($0.id, $0) })
     }
 
-    private func saveHistoryTimestampIndex(_ entries: [UUID: HistoryTimestampEntry]) {
+    private func saveHistoryTimestampIndex(_ entries: [UUID: HistoryTimestampEntry], synchronize: Bool = true) {
         guard let data = try? timestampIndexEncoder.encode(Array(entries.values)),
               fileManager.createFile(atPath: historyTimestampIndexURL.path, contents: data,
                                      attributes: [.posixPermissions: 0o600]) else { return }
         try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyTimestampIndexURL.path)
-        try? Self.synchronize(historyTimestampIndexURL)
+        if synchronize { try? Self.synchronize(historyTimestampIndexURL) }
     }
 
     private func indexHistoryTimestamp(id: UUID, timestamp: Date) {
-        let modificationDate = (try? journalDirectoryURL.appendingPathComponent("\(id.uuidString).json")
-            .resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
-        var entries = loadHistoryTimestampIndex()
+        let url = journalDirectoryURL.appendingPathComponent("\(id.uuidString).json")
+        let modificationDate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
+        var entries: [UUID: HistoryTimestampEntry] = [:]
+        if let data = try? Data(contentsOf: historyTimestampIndexURL),
+           let stored = try? timestampIndexDecoder.decode([HistoryTimestampEntry].self, from: data) {
+            entries = Dictionary(uniqueKeysWithValues: stored.map { ($0.id, $0) })
+        }
         entries[id] = HistoryTimestampEntry(id: id, timestamp: timestamp, modificationDate: modificationDate, unreadable: false)
-        saveHistoryTimestampIndex(entries)
+        saveHistoryTimestampIndex(entries, synchronize: false)
         unreadableJournalIDs.remove(id)
         historyCandidateCache = nil
     }
@@ -929,47 +948,6 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             indexSignature: signature,
             candidates: candidates
         )
-    }
-
-    private func legacyHistoryCandidates(
-        legacyRecords: [UUID: RecoveryRecord],
-        audioDates: [UUID: Date],
-        journalURLs: [URL]
-    ) -> [UUID: HistoryCandidate] {
-        var byID: [UUID: HistoryCandidate] = [:]
-        for record in legacyRecords.values {
-            byID[record.id] = HistoryCandidate(
-                id: record.id,
-                timestamp: record.timestamp,
-                timestampSource: .legacyIndex,
-                modificationDate: .distantPast,
-                unreadable: false,
-                sortID: record.id.uuidString,
-                journalURL: nil,
-                legacyRecord: record,
-                audioAvailable: audioDates[record.id] != nil
-            )
-        }
-        for url in journalURLs {
-            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
-            let modificationDate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-            let timestamp = historyTimestamp(from: url)
-                    ?? legacyRecords[id]?.timestamp
-                    ?? audioDates[id]
-                    ?? .distantPast
-            byID[id] = HistoryCandidate(
-                id: id,
-                timestamp: timestamp,
-                timestampSource: .journal,
-                modificationDate: modificationDate,
-                unreadable: false,
-                sortID: id.uuidString,
-                journalURL: url,
-                legacyRecord: legacyRecords[id],
-                audioAvailable: audioDates[id] != nil
-            )
-        }
-        return byID
     }
 
     private func historySummaryRecord(for candidate: HistoryCandidate) throws -> RecoveryHistorySummary {

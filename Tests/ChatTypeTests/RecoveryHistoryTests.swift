@@ -544,7 +544,10 @@ func historyLargeSyntheticArchiveLoadsTenFirstAndPagesCompletely() throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 2_005, anomalyEvery: 2)
     defer { fixture.remove() }
 
-    try fixture.store.prepareHistoryIndex()
+    let coldBuild = try fixture.store.prepareHistoryIndex()
+    #expect(coldBuild.journalFilesRead == 2_005)
+    #expect(coldBuild.hadIndexBefore == false)
+    #expect(coldBuild.usedIndex == false)
     let afterIndexBuild = fixture.store.historyReadStatsSnapshot()
     #expect(afterIndexBuild.journalFilesRead == 0)
     #expect(afterIndexBuild.indexBuildJournalFilesRead == 2_005)
@@ -693,6 +696,35 @@ func historyUnreadableJournalsAreCountedOnceAndClearedAfterRepair() throws {
     try original.write(to: damagedURL)
     let repaired = try store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
     #expect(repaired.unreadableCount == 0)
+}
+
+@Test
+func historyIndexPreparationDistinguishesColdWarmAndStaleStates() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 12)
+    defer { fixture.remove() }
+
+    let cold = try fixture.store.prepareHistoryIndex()
+    #expect(cold.hadIndexBefore == false)
+    #expect(cold.journalFilesRead == 12)
+    #expect(cold.usedIndex == false)
+
+    let warmStore = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let warm = try warmStore.prepareHistoryIndex()
+    #expect(warm.hadIndexBefore == true)
+    #expect(warm.journalFilesRead == 0)
+    #expect(warm.usedIndex == true)
+
+    let id = try #require(fixture.sortedIDs.first)
+    let modified = Date(timeIntervalSince1970: 1_600_000_100)
+    try FileManager.default.setAttributes(
+        [.modificationDate: modified],
+        ofItemAtPath: fixture.journalURL(id).path
+    )
+    let staleStore = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let stale = try staleStore.prepareHistoryIndex()
+    #expect(stale.hadIndexBefore == true)
+    #expect(stale.journalFilesRead == 1)
+    #expect(stale.usedIndex == false)
 }
 
 private func setFileCreationDate(_ date: Date, for url: URL) throws {
