@@ -281,18 +281,20 @@ final class HistoryWorkspaceModel: ObservableObject {
         guard directory == recoveryDirectoryURL.path else { return }
         let summary = RecoveryHistorySummary(record: record, recoveryDirectoryURL: recoveryDirectoryURL)
         pendingRecordUpdates[record.id] = summary
-        var records = index.records.filter { $0.id != record.id }
-        let wasLoaded = records.count != index.records.count
+        let wasLoaded = index.records.contains { $0.id == record.id }
         let matches = matches(summary)
-        let insertsAtFront = matches
-            && (wasLoaded || summary.timestamp >= (index.records.first?.timestamp ?? .distantPast))
-        if insertsAtFront {
+        if wasLoaded {
+            var records = index.records.filter { $0.id != record.id }
+            if matches {
+                records.append(summary)
+            }
+            records.sort { $0.timestamp > $1.timestamp }
+            index = RecoveryHistoryIndex(records: records, unreadableCount: index.unreadableCount)
+        } else if matches {
+            var records = index.records
             records.append(summary)
-        }
-        records.sort { $0.timestamp > $1.timestamp }
-        index = RecoveryHistoryIndex(records: records, unreadableCount: index.unreadableCount)
-        if !wasLoaded && insertsAtFront {
-            totalCount += 1
+            records.sort { $0.timestamp > $1.timestamp }
+            index = RecoveryHistoryIndex(records: records, unreadableCount: index.unreadableCount)
         }
         if selectedRecordID == record.id {
             let knownAttemptIDs = Set(selectedRecord?.attempts?.map(\.id) ?? [])

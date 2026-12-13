@@ -657,6 +657,10 @@ func historyUnreadableJournalsAreCountedOnceAndClearedAfterRepair() throws {
     let damagedURL = recordsURL.appendingPathComponent("\(damagedID.uuidString).json")
     let original = try Data(contentsOf: damagedURL)
     try Data("{".utf8).write(to: damagedURL)
+    try FileManager.default.setAttributes(
+        [.modificationDate: Date(timeIntervalSince1970: 1_600_000_001)],
+        ofItemAtPath: damagedURL.path
+    )
 
     for query in ["", "synthetic"] {
         let first = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: query)
@@ -666,6 +670,10 @@ func historyUnreadableJournalsAreCountedOnceAndClearedAfterRepair() throws {
     }
 
     try original.write(to: damagedURL)
+    try FileManager.default.setAttributes(
+        [.modificationDate: Date(timeIntervalSince1970: 1_600_000_001)],
+        ofItemAtPath: damagedURL.path
+    )
     let repaired = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
     #expect(repaired.unreadableCount == 0)
 }
@@ -733,6 +741,10 @@ private struct SyntheticRecoveryHistoryFixture {
             if let fileCreationDate {
                 try setFileCreationDate(fileCreationDate, for: url)
             }
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: 1_600_000_000)],
+                ofItemAtPath: url.path
+            )
         }
         sortedIDs = timestampStep == 0
             ? ids.sorted { $0.uuidString > $1.uuidString }
