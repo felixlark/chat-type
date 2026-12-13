@@ -110,6 +110,7 @@ func recoveryHistoryPagesKeepTenRowsAndExposeNavigation() throws {
     let stats = store.historyReadStatsSnapshot()
     #expect(stats.summaryRecordsRead == 10)
     #expect(stats.journalFilesRead == 10)
+    #expect(stats.indexBuildJournalFilesRead == 21)
 
     var cursor: RecoveryHistoryPageCursor?
     var historyPageIDs: [UUID] = []
@@ -543,6 +544,11 @@ func historyLargeSyntheticArchiveLoadsTenFirstAndPagesCompletely() throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 2_005, anomalyEvery: 2)
     defer { fixture.remove() }
 
+    try fixture.store.prepareHistoryIndex()
+    let afterIndexBuild = fixture.store.historyReadStatsSnapshot()
+    #expect(afterIndexBuild.journalFilesRead == 0)
+    #expect(afterIndexBuild.indexBuildJournalFilesRead == 2_005)
+
     let first = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
     #expect(first.records.count == 10)
     #expect(first.totalCount == 2_005)
@@ -550,6 +556,7 @@ func historyLargeSyntheticArchiveLoadsTenFirstAndPagesCompletely() throws {
     let stats = fixture.store.historyReadStatsSnapshot()
     #expect(stats.summaryRecordsRead == 10)
     #expect(stats.journalFilesRead == 10)
+    #expect(stats.indexBuildJournalFilesRead == 2_005)
     #expect(first.records.compactMap(\.asrText) == (1_995..<2_005).reversed().map { "synthetic transcript \($0)" })
 
     let selected = try #require(first.records.dropFirst(3).first)
@@ -674,16 +681,17 @@ func historyUnreadableJournalsAreCountedOnceAndClearedAfterRepair() throws {
         [.modificationDate: Date(timeIntervalSince1970: 1_600_000_001)],
         ofItemAtPath: damagedURL.path
     )
+    let store = RecoveryStore(directoryURL: fixture.recoveryURL)
 
     for query in ["", "synthetic"] {
         let first = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: query)
         #expect(first.unreadableCount == 1)
-        let second = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: query)
+        let second = try store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: query)
         #expect(second.unreadableCount == 1)
     }
 
     try original.write(to: damagedURL)
-    let repaired = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    let repaired = try store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
     #expect(repaired.unreadableCount == 0)
 }
 
