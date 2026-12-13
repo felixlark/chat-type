@@ -68,7 +68,11 @@ final class HistoryWorkspaceModel: ObservableObject {
     private var criteriaTask: Task<Void, Never>?
     private var indexGeneration = UUID()
     private var recordGeneration = UUID()
+    private var countGeneration = UUID()
     private var pendingRecordUpdates: [UUID: RecoveryHistorySummary] = [:]
+    private var knownRecordIDs = Set<UUID>()
+    private var countRefreshTask: Task<Void, Never>?
+    private var authoritativeTotalCount = 0
     private var nextCursor: RecoveryHistoryPageCursor?
     private var hasActivated = false
 
@@ -178,17 +182,10 @@ final class HistoryWorkspaceModel: ObservableObject {
         isLoadingIndex = false
         switch result {
         case .success(let loaded):
-            var records = loaded.records
-            for (id, summary) in pendingRecordUpdates {
-                records.removeAll { $0.id == id }
-                if matches(summary) {
-                    records.append(summary)
-                }
-            }
-            records.sort { $0.timestamp > $1.timestamp }
+            let records = mergedRecords(from: loaded.records)
             pendingRecordUpdates.removeAll()
             index = RecoveryHistoryIndex(records: records, unreadableCount: loaded.unreadableCount)
-            totalCount = loaded.totalCount
+            applyTotalCount(loaded.totalCount)
             nextCursor = loaded.nextCursor
             hasMore = loaded.hasMore
             indexError = nil
@@ -220,7 +217,6 @@ final class HistoryWorkspaceModel: ObservableObject {
         let loader = onLoadPage
         let filter = filter
         let query = query
-        let existingIDs = Set(index.records.map(\.id))
         olderTask?.cancel()
         olderTask = Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
@@ -230,10 +226,10 @@ final class HistoryWorkspaceModel: ObservableObject {
             self.isLoadingOlder = false
             switch result {
             case .success(let loaded):
-                let appended = loaded.records.filter { !existingIDs.contains($0.id) }
+                let appended = loaded.records.filter { !self.knownRecordIDs.contains($0.id) }
                 let records = (self.index.records + appended).sorted { $0.timestamp > $1.timestamp }
                 self.index = RecoveryHistoryIndex(records: records, unreadableCount: loaded.unreadableCount)
-                self.totalCount = loaded.totalCount
+                self.applyTotalCount(loaded.totalCount)
                 self.nextCursor = loaded.nextCursor
                 self.hasMore = loaded.hasMore
             case .failure(let error):
@@ -306,6 +302,7 @@ final class HistoryWorkspaceModel: ObservableObject {
         guard directory == recoveryDirectoryURL.path else { return }
         let summary = RecoveryHistorySummary(record: record, recoveryDirectoryURL: recoveryDirectoryURL)
         pendingRecordUpdates[record.id] = summary
+        let isKnownRecord = !knownRecordIDs.insert(record.id).inserted
         let wasLoaded = index.records.contains { $0.id == record.id }
         let matches = matches(summary)
         if wasLoaded {
@@ -320,7 +317,6 @@ final class HistoryWorkspaceModel: ObservableObject {
             records.append(summary)
             records.sort { $0.timestamp > $1.timestamp }
             index = RecoveryHistoryIndex(records: records, unreadableCount: index.unreadableCount)
-            totalCount = max(totalCount, records.count)
         }
         if selectedRecordID == record.id {
             let knownAttemptIDs = Set(selectedRecord?.attempts?.map(\.id) ?? [])
@@ -335,6 +331,39 @@ final class HistoryWorkspaceModel: ObservableObject {
         } else if selectedRecordID == nil {
             reconcileSelection()
         }
+        if !isKnownRecord {
+            refreshTotalCount()
+        }
+    }
+
+    private func mergedRecords(from loaded: [RecoveryHistorySummary]) -> [RecoveryHistorySummary] {
+        var byID = Dictionary(uniqueKeysWithValues: loaded.map { ($0.id, $0) })
+        for (id, summary) in pendingRecordUpdates where matches(summary) {
+            byID[id] = summary
+        }
+        knownRecordIDs.formUnion(byID.keys)
+        return byID.values.sorted { $0.timestamp > $1.timestamp }
+    }
+
+    private func applyTotalCount(_ count: Int) {
+        authoritativeTotalCount = count
+        totalCount = count
+    }
+
+    private func refreshTotalCount() {
+        countGeneration = UUID()
+        let generation = countGeneration
+        let loader = onLoadPage
+        countRefreshTask?.cancel()
+        countRefreshTask = Task { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                Result { try loader(1, nil, .all, "") }
+            }.value
+            guard let self, self.countGeneration == generation else { return }
+            if case .success(let page) = result {
+                self.applyTotalCount(page.totalCount)
+            }
+        }
     }
 
     func cancel() {
@@ -344,10 +373,12 @@ final class HistoryWorkspaceModel: ObservableObject {
         olderTask?.cancel()
         recordTask?.cancel()
         criteriaTask?.cancel()
+        countRefreshTask?.cancel()
         indexTask = nil
         olderTask = nil
         recordTask = nil
         criteriaTask = nil
+        countRefreshTask = nil
         isLoadingIndex = false
         isLoadingRecord = false
         isLoadingOlder = false

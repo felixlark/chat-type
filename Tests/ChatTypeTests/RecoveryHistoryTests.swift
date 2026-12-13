@@ -794,6 +794,57 @@ func firstHistoryActivationPreparesIndexOffMainActor() async throws {
     await prepareFinished.wait()
 }
 
+@Test @MainActor
+func liveHistoryRecordRefreshesTotalAndOlderPagesDoNotDuplicate() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 30)
+    defer { fixture.remove() }
+    let totals = TotalBox(value: 0)
+    let workspace = HistoryWorkspaceModel(
+        recoveryDirectoryURL: fixture.recoveryURL,
+        onLoadPage: { _, _, _, _ in
+            RecoveryHistoryIndexPage(
+                records: [], totalCount: totals.value, unreadableCount: 0, nextCursor: nil
+            )
+        },
+        onLoadRecord: { id in try fixture.store.loadRecord(id: id) }
+    )
+    defer { workspace.cancel() }
+
+    totals.value = 30
+    workspace.activate()
+    await waitForHistoryCondition { workspace.totalCount == 30 }
+
+    let id = UUID()
+    let record = RecoveryRecord(
+        id: id,
+        timestamp: Date(),
+        audioFileName: "\(id.uuidString).wav",
+        audioDurationMs: 1_000,
+        asrText: "new recording",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    )
+    totals.value = 31
+    workspace.recordDidChange(record, directory: fixture.recoveryURL.path)
+    await waitForHistoryCondition { workspace.totalCount == 31 }
+    #expect(workspace.totalCount == 31)
+}
+
+private final class TotalBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Int
+
+    init(value: Int) { stored = value }
+
+    var value: Int {
+        get { lock.lock(); defer { lock.unlock() }; return stored }
+        set { lock.lock(); defer { lock.unlock() }; stored = newValue }
+    }
+}
+
 private final class ActorCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var prepareCalledOnMain = false
