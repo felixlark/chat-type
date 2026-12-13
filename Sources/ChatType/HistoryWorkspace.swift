@@ -157,6 +157,8 @@ final class HistoryWorkspaceModel: ObservableObject {
         indexTask?.cancel()
         indexWorker?.cancel()
         olderTask?.cancel()
+        olderWorker?.cancel()
+        olderWorker = nil
         olderTask = nil
         let worker = Task.detached(priority: .utility) {
             Result {
@@ -175,7 +177,7 @@ final class HistoryWorkspaceModel: ObservableObject {
 
     private func prepareForNewIndexLoad() {
         indexGeneration = UUID()
-        knownRecordIDs = Set(index.records.map(\.id))
+        knownRecordIDs.removeAll()
         isLoadingIndex = true
         isLoadingOlder = false
         indexError = nil
@@ -239,6 +241,7 @@ final class HistoryWorkspaceModel: ObservableObject {
             switch result {
             case .success(let loaded):
                 let appended = loaded.records.filter { !self.knownRecordIDs.contains($0.id) }
+                self.knownRecordIDs.formUnion(appended.map(\.id))
                 let records = (self.index.records + appended).sorted { $0.timestamp > $1.timestamp }
                 self.index = RecoveryHistoryIndex(records: records, unreadableCount: loaded.unreadableCount)
                 self.applyTotalCount(loaded.totalCount)

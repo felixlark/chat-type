@@ -833,6 +833,35 @@ func liveHistoryRecordRefreshesTotalAndOlderPagesDoNotDuplicate() async throws {
     #expect(workspace.totalCount == 31)
 }
 
+@Test @MainActor
+func refreshedHistoryCanReloadAllPreviouslyLoadedOlderPages() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 30)
+    defer { fixture.remove() }
+    let workspace = HistoryWorkspaceModel(
+        recoveryDirectoryURL: fixture.recoveryURL,
+        onLoadPage: { limit, cursor, _, _ in
+            try fixture.store.loadHistoryPage(limit: limit, after: cursor, filter: .all, query: "")
+        },
+        onLoadRecord: { id in try fixture.store.loadRecord(id: id) }
+    )
+    defer { workspace.cancel() }
+
+    workspace.activate()
+    await waitForHistoryCondition { workspace.index.records.count == 10 }
+    workspace.loadOlder()
+    await waitForHistoryCondition { workspace.index.records.count == 20 }
+    workspace.loadOlder()
+    await waitForHistoryCondition { workspace.index.records.count == 30 }
+
+    workspace.refreshIndex()
+    await waitForHistoryCondition { workspace.index.records.count == 10 }
+    workspace.loadOlder()
+    await waitForHistoryCondition { workspace.index.records.count == 20 }
+    workspace.loadOlder()
+    await waitForHistoryCondition { workspace.index.records.count == 30 }
+    #expect(workspace.index.records.count == 30)
+}
+
 private final class TotalBox: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Int
