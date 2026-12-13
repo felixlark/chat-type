@@ -621,7 +621,12 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         }
 
         let candidates = try loadHistoryCandidatesUnlocked()
-        unreadableJournalIDs = Set(candidates.filter(\.unreadable).map(\.id))
+        for candidate in candidates where !candidate.unreadable {
+            unreadableJournalIDs.remove(candidate.id)
+        }
+        for candidate in candidates where candidate.unreadable {
+            unreadableJournalIDs.insert(candidate.id)
+        }
         let start: Int
         if let cursor {
             start = candidates.firstIndex {
@@ -976,6 +981,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     }
 
     private func markHistoryUnreadable(_ id: UUID) {
+        unreadableJournalIDs.insert(id)
         guard let cache = historyCandidateCache else { return }
         var candidates = cache.candidates
         guard let position = candidates.firstIndex(where: { $0.id == id }) else { return }

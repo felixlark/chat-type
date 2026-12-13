@@ -62,8 +62,10 @@ final class HistoryWorkspaceModel: ObservableObject {
     private let onLoadPage: @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage
     private let onPrepareIndex: @Sendable () throws -> Void
     private let onLoadRecord: @Sendable (UUID) throws -> RecoveryRecord?
+    private var indexWorker: Task<Result<RecoveryHistoryIndexPage, Error>, Never>?
     private var indexTask: Task<Void, Never>?
     private var olderTask: Task<Void, Never>?
+    private var olderWorker: Task<Result<RecoveryHistoryIndexPage, Error>, Never>?
     private var recordTask: Task<Void, Never>?
     private var criteriaTask: Task<Void, Never>?
     private var indexGeneration = UUID()
@@ -153,14 +155,17 @@ final class HistoryWorkspaceModel: ObservableObject {
         let filter = filter
         let query = query
         indexTask?.cancel()
+        indexWorker?.cancel()
         olderTask?.cancel()
         olderTask = nil
         let worker = Task.detached(priority: .utility) {
             Result {
                 try prepare()
+                guard !Task.isCancelled else { throw CancellationError() }
                 return try loader(Self.pageSize, nil, filter, query)
             }
         }
+        indexWorker = worker
         indexTask = Task { [weak self] in
             let result = await worker.value
             guard let self, self.indexGeneration == generation else { return }
@@ -170,6 +175,7 @@ final class HistoryWorkspaceModel: ObservableObject {
 
     private func prepareForNewIndexLoad() {
         indexGeneration = UUID()
+        knownRecordIDs = Set(index.records.map(\.id))
         isLoadingIndex = true
         isLoadingOlder = false
         indexError = nil
@@ -218,10 +224,16 @@ final class HistoryWorkspaceModel: ObservableObject {
         let filter = filter
         let query = query
         olderTask?.cancel()
+        olderWorker?.cancel()
         olderTask = Task { [weak self] in
-            let result = await Task.detached(priority: .utility) {
-                Result { try loader(Self.pageSize, nextCursor, filter, query) }
-            }.value
+            let worker = Task.detached(priority: .utility) {
+                Result {
+                    guard !Task.isCancelled else { throw CancellationError() }
+                    return try loader(Self.pageSize, nextCursor, filter, query)
+                }
+            }
+            self?.olderWorker = worker
+            let result = await worker.value
             guard let self, self.indexGeneration == generation else { return }
             self.isLoadingOlder = false
             switch result {
@@ -369,6 +381,10 @@ final class HistoryWorkspaceModel: ObservableObject {
     func cancel() {
         indexGeneration = UUID()
         recordGeneration = UUID()
+        indexWorker?.cancel()
+        indexWorker = nil
+        olderWorker?.cancel()
+        olderWorker = nil
         indexTask?.cancel()
         olderTask?.cancel()
         recordTask?.cancel()
