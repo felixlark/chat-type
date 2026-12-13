@@ -120,7 +120,6 @@ final class HistoryWorkspaceModel: ObservableObject {
     func activate() {
         guard !hasActivated else { return }
         hasActivated = true
-        try? onPrepareIndex()
         refreshIndex()
     }
 
@@ -146,13 +145,17 @@ final class HistoryWorkspaceModel: ObservableObject {
 
     private func loadIndex(generation: UUID) {
         let loader = onLoadPage
+        let prepare = onPrepareIndex
         let filter = filter
         let query = query
         indexTask?.cancel()
         olderTask?.cancel()
         olderTask = nil
         let worker = Task.detached(priority: .utility) {
-            Result { try loader(Self.pageSize, nil, filter, query) }
+            Result {
+                try prepare()
+                return try loader(Self.pageSize, nil, filter, query)
+            }
         }
         indexTask = Task { [weak self] in
             let result = await worker.value

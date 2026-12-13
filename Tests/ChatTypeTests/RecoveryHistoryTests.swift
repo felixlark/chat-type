@@ -734,6 +734,102 @@ func historyIndexPreparationDistinguishesColdWarmAndStaleStates() throws {
     #expect(stale.usedIndex == false)
 }
 
+@Test @MainActor
+func firstHistoryActivationPreparesIndexOffMainActor() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2_005)
+    defer { fixture.remove() }
+
+    let mainActor = ActorCounter()
+    let workerFinished = PrepareSignal()
+    let prepareFinished = PrepareSignal()
+    let workspace = HistoryWorkspaceModel(
+        recoveryDirectoryURL: fixture.recoveryURL,
+        onLoadPage: { limit, cursor, filter, query in
+            let readOnMain = MainActorIsolation.isMainActor
+            let page = try fixture.store.loadHistoryPage(
+                limit: limit, after: cursor, filter: filter, query: query
+            )
+            mainActor.record(readingPageOnMain: readOnMain)
+            workerFinished.signal()
+            return page
+        },
+        onLoadRecord: { id in try fixture.store.loadRecord(id: id) },
+        onPrepareIndex: {
+            let prepareOnMain = MainActorIsolation.isMainActor
+            _ = try fixture.store.prepareHistoryIndex()
+            mainActor.record(prepareCalledOnMain: prepareOnMain)
+            prepareFinished.signal()
+        }
+    )
+    defer {
+        workspace.cancel()
+        workerFinished.signal()
+        prepareFinished.signal()
+    }
+
+    workspace.activate()
+    await waitForHistoryCondition { workspace.index.records.count == 10 }
+    await workerFinished.wait()
+
+    let snapshot = mainActor.snapshot()
+    #expect(snapshot.prepareCalledOnMain == false)
+    #expect(snapshot.pagesReadOnMain == false)
+    let stats = fixture.store.historyReadStatsSnapshot()
+    #expect(stats.journalFilesRead == 10)
+    #expect(stats.indexBuildJournalFilesRead == 2_005)
+    await prepareFinished.wait()
+}
+
+private final class ActorCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var prepareCalledOnMain = false
+    private var pagesReadOnMain = false
+
+    func record(prepareCalledOnMain: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        self.prepareCalledOnMain = prepareCalledOnMain
+    }
+
+    func record(readingPageOnMain: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        if readingPageOnMain { pagesReadOnMain = true }
+    }
+
+    func snapshot() -> (prepareCalledOnMain: Bool, pagesReadOnMain: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        return (prepareCalledOnMain, pagesReadOnMain)
+    }
+}
+
+private enum MainActorIsolation {
+    nonisolated static var isMainActor: Bool {
+        Thread.isMainThread
+    }
+}
+
+private final class PrepareSignal: @unchecked Sendable {
+    private let lock = NSCondition()
+    private var done = false
+
+    func signal() {
+        lock.lock()
+        done = true
+        lock.broadcast()
+        lock.unlock()
+    }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                self.lock.lock()
+                while !self.done { self.lock.wait() }
+                self.lock.unlock()
+                continuation.resume()
+            }
+        }
+    }
+}
+
 private func setFileCreationDate(_ date: Date, for url: URL) throws {
     var attributes = try FileManager.default.attributesOfItem(atPath: url.path)
     attributes[.creationDate] = date
