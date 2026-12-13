@@ -594,11 +594,114 @@ func historyLargeSyntheticArchiveLoadsTenFirstAndPagesCompletely() throws {
     #expect(search.records.first?.asrText == query)
 }
 
+@Test
+func historyPagesUsePersistedRecordingTimestampAfterArchiveRestore() throws {
+    let archiveDate = Date(timeIntervalSince1970: 1_500_000_000)
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 12, fileCreationDate: archiveDate)
+    defer { fixture.remove() }
+    let newestID = try #require(fixture.store.loadHistoryPage(limit: 1, after: nil, filter: .all, query: "").records.first?.id)
+    let creation = try FileManager.default.attributesOfItem(atPath: fixture.journalURL(newestID).path)[.creationDate] as? Date
+    #expect(creation == archiveDate)
+
+    let first = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    #expect(first.records.first?.id == newestID)
+    #expect(first.records.first?.timestamp == fixture.recordTimestamp(index: 11))
+
+    var ids = first.records.map(\.id)
+    var cursor = first.nextCursor
+    while let current = cursor {
+        let page = try fixture.store.loadHistoryPage(limit: 10, after: current, filter: .all, query: "")
+        ids.append(contentsOf: page.records.map(\.id))
+        cursor = page.nextCursor
+    }
+    #expect(Set(ids).count == 12)
+    #expect(ids.count == 12)
+}
+
+@Test
+func historyEqualTimestampsKeepStableCursorOrder() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 21, timestampStep: 0)
+    defer { fixture.remove() }
+    var ids: [UUID] = []
+    var cursor: RecoveryHistoryPageCursor?
+    repeat {
+        let page = try fixture.store.loadHistoryPage(limit: 10, after: cursor, filter: .all, query: "")
+        ids.append(contentsOf: page.records.map(\.id))
+        cursor = page.nextCursor
+    } while cursor != nil
+    #expect(ids.count == 21)
+    #expect(Set(ids).count == 21)
+    #expect(ids == fixture.sortedIDs)
+}
+
+@Test
+func historySearchMatchesDisplayedLocalizedDates() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 1)
+    defer { fixture.remove() }
+    let record = try #require(fixture.store.loadHistoryPage(limit: 1, after: nil, filter: .all, query: "").records.first)
+    for identifier in ["en_US", "zh_CN", "de_DE"] {
+        let formatted = withLocale(identifier) {
+            record.timestamp.formatted(date: .numeric, time: .shortened)
+        }
+        let search = try fixture.store.loadHistoryPage(limit: 1, after: nil, filter: .all, query: formatted)
+        #expect(search.records.first?.id == record.id)
+    }
+}
+
+@Test
+func historyUnreadableJournalsAreCountedOnceAndClearedAfterRepair() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 3)
+    defer { fixture.remove() }
+    let recordsURL = fixture.recoveryURL.appendingPathComponent("Records", isDirectory: true)
+    let damagedID = try #require(fixture.store.loadHistoryPage(limit: 1, after: nil, filter: .all, query: "").records.first?.id)
+    let damagedURL = recordsURL.appendingPathComponent("\(damagedID.uuidString).json")
+    let original = try Data(contentsOf: damagedURL)
+    try Data("{".utf8).write(to: damagedURL)
+
+    for query in ["", "synthetic"] {
+        let first = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: query)
+        #expect(first.unreadableCount == 1)
+        let second = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: query)
+        #expect(second.unreadableCount == 1)
+    }
+
+    try original.write(to: damagedURL)
+    let repaired = try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    #expect(repaired.unreadableCount == 0)
+}
+
+private func setFileCreationDate(_ date: Date, for url: URL) throws {
+    var attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+    attributes[.creationDate] = date
+    try FileManager.default.setAttributes(attributes, ofItemAtPath: url.path)
+}
+
+private func withLocale<Result>(_ identifier: String, _ body: () -> Result) -> Result {
+    let previous = UserDefaults.standard.array(forKey: "AppleLanguages") as? [String]
+    let swapped = Locale(identifier: identifier)
+    UserDefaults.standard.set([identifier], forKey: "AppleLanguages")
+    defer { UserDefaults.standard.set(previous ?? [], forKey: "AppleLanguages") }
+    return body()
+}
+
 private struct SyntheticRecoveryHistoryFixture {
     let root: URL
     let store: RecoveryStore
+    let sortedIDs: [UUID]
+    let timestampStep: TimeInterval
 
-    init(count: Int, anomalyEvery: Int = 0) throws {
+    var recoveryURL: URL { store.directoryURL }
+
+    func journalURL(_ id: UUID) -> URL {
+        store.directoryURL.appendingPathComponent("Records/\(id.uuidString).json")
+    }
+
+    func recordTimestamp(index: Int) -> Date {
+        Date(timeIntervalSince1970: 1_700_000_000).addingTimeInterval(TimeInterval(index) * timestampStep)
+    }
+
+    init(count: Int, anomalyEvery: Int = 0, timestampStep: TimeInterval = 1, fileCreationDate: Date? = nil) throws {
+        self.timestampStep = timestampStep
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ChatTypeSyntheticHistory-\(UUID().uuidString)", isDirectory: true)
         let recovery = root.appendingPathComponent("Recovery", isDirectory: true)
@@ -607,10 +710,12 @@ private struct SyntheticRecoveryHistoryFixture {
 
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        var ids: [UUID] = []
         for index in 0..<count {
             let id = UUID()
-            let timestamp = base.addingTimeInterval(TimeInterval(index))
+            ids.append(id)
+            let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+                .addingTimeInterval(TimeInterval(index) * timestampStep)
             let record = RecoveryRecord(
                 id: id,
                 timestamp: timestamp,
@@ -623,14 +728,212 @@ private struct SyntheticRecoveryHistoryFixture {
                 outcome: anomalyEvery > 0 && index.isMultiple(of: anomalyEvery) ? "error" : "pasted",
                 errorMessage: anomalyEvery > 0 && index.isMultiple(of: anomalyEvery) ? "synthetic anomaly" : nil
             )
-            try encoder.encode(record).write(
-                to: recordsDirectory.appendingPathComponent("\(id.uuidString).json")
-            )
+            let url = recordsDirectory.appendingPathComponent("\(id.uuidString).json")
+            try encoder.encode(record).write(to: url)
+            if let fileCreationDate {
+                try setFileCreationDate(fileCreationDate, for: url)
+            }
         }
+        sortedIDs = timestampStep == 0
+            ? ids.sorted { $0.uuidString > $1.uuidString }
+            : ids
         store = RecoveryStore(directoryURL: recovery)
     }
 
     func remove() {
         try? FileManager.default.removeItem(at: root)
+    }
+}
+
+@Test @MainActor
+func newlyStartedHistoryAttemptBecomesSelected() async throws {
+    let recordID = UUID()
+    let cancelledAttemptID = UUID()
+    let completedAttemptID = UUID()
+    let timestamp = Date(timeIntervalSince1970: 10)
+    let cancelledAttempt = DictationAttempt(
+        id: cancelledAttemptID,
+        startedAt: timestamp,
+        snapshot: TranscriptionConfig(),
+        stages: DictationStageAudit(),
+        outcome: "cancelled"
+    )
+    let initialRecord = RecoveryRecord(
+        id: recordID,
+        timestamp: timestamp,
+        audioFileName: "\(recordID.uuidString).wav",
+        audioDurationMs: 58_000,
+        asrText: nil,
+        polishText: nil,
+        appName: "ChatType",
+        appBundleIdentifier: "me.longbiaochen.chattype",
+        outcome: "cancelled",
+        errorMessage: nil,
+        attempts: [cancelledAttempt]
+    )
+    let completedAttempt = DictationAttempt(
+        id: completedAttemptID,
+        startedAt: timestamp.addingTimeInterval(60),
+        snapshot: TranscriptionConfig(),
+        stages: DictationStageAudit(
+            asrText: "raw transcript",
+            polishInput: "raw transcript",
+            polishOutput: "polished transcript",
+            finalText: "final transcript"
+        ),
+        outcome: "clipboard"
+    )
+    let updatedRecord = RecoveryRecord(
+        id: recordID,
+        timestamp: timestamp,
+        audioFileName: initialRecord.audioFileName,
+        audioDurationMs: initialRecord.audioDurationMs,
+        asrText: "raw transcript",
+        polishText: "polished transcript",
+        appName: initialRecord.appName,
+        appBundleIdentifier: initialRecord.appBundleIdentifier,
+        outcome: "clipboard",
+        errorMessage: nil,
+        attempts: [cancelledAttempt, completedAttempt]
+    )
+    let recoveryDirectory = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let records = HistoryRecordBox(record: initialRecord)
+    let model = HistoryWorkspaceModel(
+        recoveryDirectoryURL: recoveryDirectory,
+        onLoadPage: { _, _, _, _ in
+            RecoveryHistoryIndexPage(records: [], totalCount: 0, unreadableCount: 0, nextCursor: nil)
+        },
+        onLoadRecord: { id in records.load(id: id) }
+    )
+    defer { model.cancel() }
+
+    model.selectRecord(recordID)
+    await waitForHistoryCondition { model.selectedAttemptID == cancelledAttemptID }
+    #expect(model.selectedAttemptID == cancelledAttemptID)
+
+    records.store(updatedRecord)
+    model.recordDidChange(updatedRecord, directory: recoveryDirectory.path)
+    await waitForHistoryCondition {
+        model.selectedRecord?.attempts?.count == 2
+            && model.selectedAttemptID == completedAttemptID
+    }
+
+    #expect(model.selectedAttemptID == completedAttemptID)
+    let presentation = HistoryRecordPresentation(
+        record: try #require(model.selectedRecord),
+        selectedAttemptID: model.selectedAttemptID,
+        audioAvailable: true
+    )
+    #expect(presentation.artifacts.first(where: { $0.kind == .asr })?.text == "raw transcript")
+    #expect(presentation.artifacts.first(where: { $0.kind == .output })?.text == "final transcript")
+
+    model.selectedAttemptID = cancelledAttemptID
+    records.store(updatedRecord)
+    model.recordDidChange(updatedRecord, directory: recoveryDirectory.path)
+    await waitForHistoryCondition { !model.isLoadingRecord }
+    #expect(model.selectedAttemptID == cancelledAttemptID)
+}
+
+@Test
+func finalTextCopyUsesOnlyTheSelectedAttemptsAcceptedOutput() {
+    let recordID = UUID()
+    let completedAttemptID = UUID()
+    let diagnosticAttemptID = UUID()
+    let record = RecoveryRecord(
+        id: recordID,
+        timestamp: Date(timeIntervalSince1970: 10),
+        audioFileName: "\(recordID.uuidString).wav",
+        audioDurationMs: 1_000,
+        asrText: "raw transcript",
+        polishText: "polished transcript",
+        appName: "Notes",
+        appBundleIdentifier: "com.apple.Notes",
+        outcome: "clipboard",
+        errorMessage: nil,
+        attempts: [
+            DictationAttempt(
+                id: completedAttemptID,
+                startedAt: Date(timeIntervalSince1970: 10),
+                snapshot: TranscriptionConfig(),
+                stages: DictationStageAudit(
+                    asrText: "raw transcript",
+                    polishInput: "raw transcript",
+                    polishOutput: "polished transcript",
+                    finalText: "final transcript"
+                ),
+                outcome: "clipboard"
+            ),
+            DictationAttempt(
+                id: diagnosticAttemptID,
+                startedAt: Date(timeIntervalSince1970: 11),
+                snapshot: TranscriptionConfig(),
+                stages: DictationStageAudit(asrText: "diagnostic transcript"),
+                outcome: "asrComplete",
+                kind: .asrOnly
+            )
+        ]
+    )
+
+    let completed = HistoryRecordPresentation(
+        record: record,
+        selectedAttemptID: completedAttemptID,
+        audioAvailable: true
+    )
+    let diagnostic = HistoryRecordPresentation(
+        record: record,
+        selectedAttemptID: diagnosticAttemptID,
+        audioAvailable: true
+    )
+    let legacy = HistoryRecordPresentation(
+        record: RecoveryRecord(
+            id: UUID(),
+            timestamp: Date(timeIntervalSince1970: 12),
+            audioFileName: "legacy.wav",
+            audioDurationMs: 1_000,
+            asrText: "legacy raw",
+            polishText: "legacy final",
+            appName: "Notes",
+            appBundleIdentifier: "com.apple.Notes",
+            outcome: "pasted",
+            errorMessage: nil
+        ),
+        selectedAttemptID: nil,
+        audioAvailable: false
+    )
+
+    #expect(completed.finalTextForCopy == "final transcript")
+    #expect(diagnostic.finalTextForCopy == nil)
+    #expect(legacy.finalTextForCopy == "legacy final")
+}
+
+private final class HistoryRecordBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var record: RecoveryRecord?
+
+    init(record: RecoveryRecord?) {
+        self.record = record
+    }
+
+    func load(id: UUID) -> RecoveryRecord? {
+        lock.lock()
+        defer { lock.unlock() }
+        return record?.id == id ? record : nil
+    }
+
+    func store(_ record: RecoveryRecord) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.record = record
+    }
+}
+
+@MainActor
+private func waitForHistoryCondition(
+    attempts: Int = 100,
+    condition: @escaping @MainActor () -> Bool
+) async {
+    for _ in 0..<attempts where condition() == false {
+        try? await Task.sleep(nanoseconds: 10_000_000)
     }
 }

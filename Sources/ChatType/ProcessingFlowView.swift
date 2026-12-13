@@ -11,22 +11,31 @@ struct ProcessingStage: Identifiable, Equatable {
     let detail: String
 
     static func stages(config: TranscriptionConfig, localPreviewSupported: Bool,
-                       chatGPTReady: Bool, glmReady: Bool, qwenReady: Bool, clipboardOnly: Bool = false) -> [Self] {
+                       chatGPTReady: Bool, glmReady: Bool, qwenReady: Bool,
+                       deepSeekReady: Bool = false, clipboardOnly: Bool = false) -> [Self] {
         let managed = config.provider == .chatGPTManagedAuth
         let selected = TextPolishProviderSelector().selectProvider(config: config.textPolish,
-            chatGPTAuthAvailable: chatGPTReady, glmKeyAvailable: glmReady, qwenKeyAvailable: qwenReady)
+            chatGPTAuthAvailable: chatGPTReady, glmKeyAvailable: glmReady, qwenKeyAvailable: qwenReady,
+            markpipeKeyAvailable: deepSeekReady)
         let polishService: String
         switch config.textPolish.provider {
         case .doubaoIME: polishService = "Doubao IME · ime.doubao.com · server-selected model"
         case .chatGPTAuth: polishService = "ChatGPT · \(config.textPolish.chatGPTResponseModel) · chatgpt.com"
         case .glmFlash: polishService = "GLM-4.7-Flash · open.bigmodel.cn"
         case .qwenFlash: polishService = "Qwen Flash · dashscope.aliyuncs.com"
+        case .deepSeekFlash: polishService = "DeepSeek API · DeepSeek Flash"
         }
         let polishState = !config.textPolish.isEnabled ? "Off — aligned text passes through"
             : selected == nil ? "Needs account or key — processing cannot complete" : polishService
         let doubao = config.provider == .doubaoIME
+        let deepSeek = config.provider == .deepSeek
+        let deepSeekASRReady = !deepSeek || deepSeekReady
         let previewSource = config.livePreviewEnabled
-            ? config.livePreviewProvider.resolvedSource(for: config.provider, applePreviewAvailable: localPreviewSupported)
+            ? config.livePreviewProvider.resolvedSource(
+                for: config.provider,
+                applePreviewAvailable: localPreviewSupported,
+                openAIEndpoint: config.openAITranscriptionURL
+            )
             : nil
         let previewCaption: String
         switch previewSource {
@@ -34,18 +43,21 @@ struct ProcessingStage: Identifiable, Equatable {
             previewCaption = "豆包实时"
         case .appleSpeech:
             previewCaption = "Apple 本机"
+        case .openAIRealtime:
+            previewCaption = "OpenAI 实时"
         case nil:
             previewCaption = "仅录音"
         }
         return [
             Self(id: 0, title: "录音", icon: "mic", caption: previewCaption, input: "Microphone audio after F5",
-                 service: previewSource == .appleSpeech ? "This Mac · Apple SpeechAnalyzer" : previewSource == .doubaoIME ? "Doubao live · frontier-audio-ime-ws.doubao.com" : "This Mac · audio recorder",
+                 service: previewSource == .appleSpeech ? "This Mac · Apple SpeechAnalyzer" : previewSource == .doubaoIME ? "Doubao live · frontier-audio-ime-ws.doubao.com" : previewSource == .openAIRealtime ? "OpenAI Realtime · api.openai.com · gpt-live-transcribe" : "This Mac · audio recorder",
                  output: previewSource == nil ? "Complete audio recording" : "Complete audio recording + live draft preview",
                  detail: "F5 stops and submits the recording. Escape or × cancels. Live preview is provisional; the complete audio supplies final recognition. Choosing Doubao preview sends recording audio to Doubao even when final recognition uses another service."),
-            Self(id: 1, title: "识别", icon: "waveform", caption: config.provider.modelLabel(config: config), input: "Complete audio recording + recognition hints",
-                 service: doubao ? "Doubao IME · frontier-audio-ime-ws.doubao.com · server-selected model" : managed ? "ChatGPT account · chatgpt.com · server-selected model" : "\(config.openAIModel) · \(URL(string: config.openAITranscriptionURL)?.host ?? "configured endpoint")",
-                 output: "Initial ASR text (automatic speech recognition)",
+            Self(id: 1, title: "识别", icon: "waveform", caption: config.provider.modelLabel(config: config), input: deepSeek ? "Complete audio recording" : "Complete audio recording + recognition hints",
+                 service: doubao ? "Doubao IME · frontier-audio-ime-ws.doubao.com · server-selected model" : managed ? "ChatGPT account · chatgpt.com · server-selected model" : deepSeek ? (deepSeekASRReady ? "DeepSeek API · complete recording" : "DeepSeek API · key required") : "\(config.openAIModel) · \(URL(string: config.openAITranscriptionURL)?.host ?? "configured endpoint")",
+                 output: deepSeekASRReady ? "Initial ASR text (automatic speech recognition)" : "No output until the DeepSeek API key is saved",
                  detail: doubao ? "Audio goes to Doubao IME. The private protocol may change; configuration credentials stay in Keychain. No account Cookie or ChatGPT token is used. Pricing and long-term availability are unconfirmed." : managed ? "Audio goes to the original ChatGPT account. This is a private backend; its model ID is not exposed. The preview is not supplied as a second audio input. Challenges retain audio for manual retry."
+                    : deepSeek ? "The complete WAV goes to the DeepSeek API with the saved DeepSeek API key. Speech recognition accepts no prompt or hint fields; local terminology alignment still runs afterward. No automatic switch to another provider."
                     : "Audio goes to your chosen compatible endpoint using its own API key. Its model affects recognition quality, languages and latency; provider usage charges may apply."),
             Self(id: 2, title: "对齐", icon: "text.book.closed", caption: config.terminologyAlignmentEnabled ? "本地词库" : "已关闭", input: "Recognized text + local Terms",
                  service: config.terminologyAlignmentEnabled ? "This Mac · terminology alignment" : "Off · recognized text passes through", output: "Aligned full transcript",
@@ -69,6 +81,7 @@ struct ProcessingFlowView<RecognitionOptions: View, PolishOptions: View, TermsOp
     let chatGPTReady: Bool
     let glmReady: Bool
     let qwenReady: Bool
+    let deepSeekReady: Bool
     let recognitionOptions: RecognitionOptions
     let polishOptions: PolishOptions
     let termsOptions: TermsOptions
@@ -77,102 +90,96 @@ struct ProcessingFlowView<RecognitionOptions: View, PolishOptions: View, TermsOp
 
     private var stages: [ProcessingStage] {
         ProcessingStage.stages(config: config, localPreviewSupported: LocalSpeechPreviewAvailability.isAvailable,
-            chatGPTReady: chatGPTReady, glmReady: glmReady, qwenReady: qwenReady, clipboardOnly: injection.clipboardOnly)
+            chatGPTReady: chatGPTReady, glmReady: glmReady, qwenReady: qwenReady,
+            deepSeekReady: deepSeekReady, clipboardOnly: injection.clipboardOnly)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            stageMap
-
+        VStack(alignment: .leading, spacing: 24) {
             let stage = stages[selected]
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(stage.title)
-                            .font(.system(size: 21, weight: .semibold))
-                        Text("第 \(selected + 1) 步，共 \(stages.count) 步")
-                            .font(SettingsTypography.detail)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-
-                stageOptions
-                Divider()
-                VStack(alignment: .leading, spacing: 10) {
+            stageSelector(stage)
+            stageOptionsContent(stage)
+            GroupBox {
+                VStack(alignment: .leading, spacing: 14) {
                     detailRow("输入", stage.input)
                     detailRow("运行于", stage.service)
                     detailRow("输出", stage.output)
                 }
-                Text(stage.detail)
-                    .font(SettingsTypography.body)
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                Text("运行信息")
+                    .font(SettingsTypography.rowTitle)
             }
-            .textSelection(.enabled)
+
+            Text(stage.detail)
+                .font(SettingsTypography.detail)
+                .foregroundStyle(.secondary)
+                .lineSpacing(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
         }
         .font(SettingsTypography.body)
-        .padding(.vertical, 2)
+        .settingsControlSize()
+        .padding(.vertical, 4)
     }
 
-    private var stageMap: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 4) {
+    private func stageSelector(_ stage: ProcessingStage) -> some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .firstTextBaseline) {
                     Text("处理流程")
                         .font(SettingsTypography.sectionTitle)
-                    Text("F5 新录音或“按当前流程重跑”会应用当前选择；已开始的任务保持原路线。")
-                        .font(SettingsTypography.detail)
+                    Spacer()
+                    Text("第 \(selected + 1) 步，共 \(stages.count) 步")
+                        .font(SettingsTypography.caption)
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Text("\(stages.count) 个步骤")
-                    .font(SettingsTypography.caption)
+
+                Text("F5 新录音或“按当前流程重跑”会应用当前选择；已开始的任务保持原路线。")
+                    .font(SettingsTypography.detail)
                     .foregroundStyle(.secondary)
-            }
+                    .lineSpacing(2)
+                    .textSelection(.enabled)
 
-            HStack(spacing: 4) {
-                ForEach(stages) { stage in
-                    Button {
-                        selected = stage.id
-                    } label: {
-                        VStack(spacing: 6) {
-                            Image(systemName: stage.icon)
-                                .font(.system(size: 20, weight: .medium))
-                            Text(stage.title)
-                                .font(.system(size: 13, weight: selected == stage.id ? .semibold : .medium))
-                            Text(stage.caption)
-                                .font(.system(size: 10.5))
-                                .lineLimit(1)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .foregroundStyle(selected == stage.id ? Color.primary : Color.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 15)
-                        .background(selected == stage.id ? Color.accentColor.opacity(0.11) : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Processing step: \(stage.title)")
-
-                    if stage.id != stages.last?.id {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                Picker("处理步骤", selection: $selected) {
+                    ForEach(stages) { stage in
+                        Text(stage.title)
+                            .font(SettingsTypography.control)
+                            .tag(stage.id)
                     }
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .settingsControlSize()
+                .accessibilityIdentifier("processing-flow")
+
+                Label(stage.caption, systemImage: stage.icon)
+                    .font(SettingsTypography.detail)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
-            .accessibilityIdentifier("processing-flow")
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(18)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(Color(nsColor: .separatorColor).opacity(0.32), lineWidth: 1)
-        )
+    }
+
+    @ViewBuilder
+    private func stageOptionsContent(_ stage: ProcessingStage) -> some View {
+        if selected == 1 || selected == 3 {
+            stageOptions
+        } else {
+            GroupBox {
+                VStack(alignment: .leading, spacing: 18) {
+                    stageOptions
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                Text("\(stage.title)设置")
+                    .font(SettingsTypography.rowTitle)
+            }
+        }
     }
 
     @ViewBuilder private var stageOptions: some View {
@@ -187,13 +194,15 @@ struct ProcessingFlowView<RecognitionOptions: View, PolishOptions: View, TermsOp
                     }
                 }
                 .accessibilityIdentifier("stage-live-preview-provider")
+                .settingsControlSize()
                 Text(config.livePreviewProvider.detail)
                     .font(SettingsTypography.detail)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 let previewSource = config.livePreviewProvider.resolvedSource(
                     for: config.provider,
-                    applePreviewAvailable: LocalSpeechPreviewAvailability.isAvailable
+                    applePreviewAvailable: LocalSpeechPreviewAvailability.isAvailable,
+                    openAIEndpoint: config.openAITranscriptionURL
                 )
                 if previewSource == nil {
                     Text("当前组合没有可用预览；录音与最终识别仍会继续。")
@@ -203,6 +212,10 @@ struct ProcessingFlowView<RecognitionOptions: View, PolishOptions: View, TermsOp
                     Text("录音音频会同时发往豆包实时接口；最终转写仍由当前识别服务处理。")
                         .font(SettingsTypography.detail)
                         .foregroundStyle(.orange)
+                } else if previewSource == .openAIRealtime {
+                    Text("录音音频会用同一 OpenAI Key 发往 Realtime 预览；最终转写仍使用上方文件模型，可能分别计费。")
+                        .font(SettingsTypography.detail)
+                        .foregroundStyle(.secondary)
                 }
             }
             Toggle("录音开始/结束提示音", isOn: $config.feedbackSoundsEnabled)
@@ -228,14 +241,15 @@ struct ProcessingFlowView<RecognitionOptions: View, PolishOptions: View, TermsOp
     }
 
     private func detailRow(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
+        LabeledContent {
+            Text(value)
+                .font(SettingsTypography.body)
+                .multilineTextAlignment(.trailing)
+                .textSelection(.enabled)
+        } label: {
             Text(label)
                 .font(SettingsTypography.detail)
                 .foregroundStyle(.secondary)
-                .frame(width: 74, alignment: .leading)
-            Text(value)
-                .font(SettingsTypography.body)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

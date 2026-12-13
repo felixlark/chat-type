@@ -6,8 +6,18 @@
 - 项目组由**主管**负责 HOW、任务分配、依赖、发布与结果闭环，**专员**承办已授权成果并提交测试、变更及真实运行证据。
 - 目标与重要取舍由用户同 **ChatGPT 办公室**主管（Bot）／专员议定；本项目正式任务与跨组织公文通过 GitHub Issue／PR 流转，项目组内部在已授权范围使用 A2A。
 - 共用制度以 [Cabinet/TEAM.md](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md) 为正本，版本校验见[六、制度与跨端同步](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#六制度与跨端同步)和[12.4 制度与跨端同步](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#124-制度与跨端同步)。本仓 `AGENTS.md` 保留当前项目专业边界和执行方法。
-- 项目主管分派和专员直接接单按事项选用现有部门 Skill：工程事项先加载 `Development`；涉及实施时按其指引加载 `professional-engineering-baseline`；再按影响面选用平台 Skill。研究、内容和其他专业事项按实际需要选用相应 Skill。Skill 目录及项目采用边界见 [TEAM.md 项目组采用部门 Skill](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#项目组采用部门-skill)。
+- 项目主管分派和专员直接接单按事项从 [Cabinet 十部门入口速查](https://github.com/smart-shadow/Cabinet/blob/main/data/department-skill-catalog.md#十部门入口速查) 选用现有部门 Skill：工程事项先加载 `Development`；涉及实施时按其指引加载 `professional-engineering-baseline`；再按影响面选用平台 Skill。研究、内容和其他专业事项按实际需要选用相应 Skill。项目采用边界见 [TEAM.md 项目组采用部门 Skill](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#项目组采用部门-skill)。
 - 三个入口的准入、Issue／专员绑定、标题和闭环沿 [TEAM.md 直接交办准入与执行身份绑定](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#直接交办准入与执行身份绑定) 办理：GitHub Issue 入口、Codex 找主管入口、用户直接创建任务入口。本仓不另立重复政策；真实任务在原 Issue 或 PR 记录实际加载的 Skill、落实的检查和可复核结果。
+
+## 项目决策与事件办理
+
+- 本项目主管不启用定时心跳。主管只在实际收到交办、Codex Queue 来件、原 Issue／PR 进展或专员回件时办理相关事项，保持既有暂停、待答、`unknown` 和唯一 writer。
+- A2A 按接收方角色路由。接收方是主管时一律使用 Codex Queue，省略 `--resume`，不打断主管当前回合；接收方是专员时一律使用宿主官方直投（如 `send_message_to_thread`、Steer／Send now），直接进入当前回合并允许打断，禁止改用 Queue。跨组织正式交办仍只发目标组织主管，不直发目标组织专员；本组织主管对已绑定专员的 Ready 列派工、同事项续派、推进、结案和收尾均直投原专员。Issue 读回、对应角色投递回执、实际消费和实际开工分别举证。
+- 主管完成当轮正式交办后立即从该交办返回。跨组织交办以目标唯一 Issue 写入并读回、向目标主管 Queue 入队并读回入队回执为完成；本组织派工以唯一专员绑定、Issue 写入并读回、向该专员官方直投并读回投递结果为完成。回复写清原 Issue、实际承办入口、当前证明层级和用户是否仍需动作；不在同一回合等待 ACK、Queue 消费、开工、构建、安装、发布、设备验收或最终完成，也不为“看它跑完”重复轮询、人工催办或另建任务。实际消费、开工和后续成果由原 Issue／PR、专员回件或既有正式触发续办。已有暂停、共享现场唯一 writer 和安全止损保持原状；用户明确要求本轮持续盯办时按该明确要求办理。本项目不因此启用或恢复任何调度。
+- 正式事项有 Project 时，仍以原 Issue 和 TEAM §12.1 的阶段为进度与审批正本。交办返回只证明 Issue 读回和对应角色投递结果，不得写成已消费、已开工或已验收。
+- 团队任务需要用户决定业务、授权、范围、验收、返工、继续或暂停时，唯一常规入口是唯一原 Issue 正文的 `## 建议与选项`。主管和专员不得在 Codex 任务线程使用原生 Ask、`request_user_input*` 或自由文本选项呈请这类决定；仅用户本人认证挑战或平台强制且无法在 Issue 完成的操作可使用宿主即时交互。
+- 原 Issue 中应写明一个问题、推荐做法、A/B/C 实际方案、各方案影响和答复后的动作，并提供可点击复选框与「确认以上选择」，单选和多选均须明确确认当前选集；保留 `decision_key`、`fact_revision`、`return_to`。用户可直接评论明确选择或在勾选后确认。
+- 同一 `decision_key`／`fact_revision` 已呈请后不重复发卡或催选；答复回写原 Issue 一次后由原承办继续。存量未答卡只在唯一原 Issue 迁移一次，保留原决定键和事实版本；已答决定按真实答复继续，归属或答复无法核实的保留 `unknown`，不得视为默认。已有原 Issue 时，补充办理依据、事实或凭证也沿该 Issue；尚无 Issue 的纯问答、事实核实可保留原对话，出现上述选择时先建立或复用唯一主 Issue。
 
 ## Repo Scope
 
@@ -15,7 +25,7 @@
 
 同一工作树、设置栈集成及安装现场各由一名已登记的写入人操作。接手前在原案记录候选、未提交改动归属与交接状态；保留暂停事项，先对账结果未知的操作。从干净的集成基线提交 PR，评审通过后按依赖集成。
 
-主管分别核对候选、评审、合并、安装和受影响的真实用户旅程。主管巡办以实际到达本线程的事件或调度运行记录验收。
+主管分别核对候选、评审、合并、安装和受影响的真实用户旅程。
 
 - Owner/escalation: the user for product behavior, installed app state, and release copy.
 - This repo owns the native macOS dictation app `ChatType`, packaged output under `dist/`, and the installed app path `/Applications/ChatType.app`.
@@ -96,7 +106,7 @@
 - Keep `.notDetermined` permission paths as their own regression surface.
 - Keep the private ChatGPT backend dependency explicit in docs and UX; do not describe it as a stable public API.
 - Keep `OpenAI-Compatible` positioned as advanced recovery, not the default public story.
-- the user approved the Doubao implementation and default on 2026-11-14. Transcription has three explicit routes: `doubaoIME`, preserved `chatGPTManagedAuth`, and advanced `openAICompatible`. Fresh configurations default to Doubao ASR and Doubao text organization; existing saved selections are preserved. ASR and polish can be selected independently in Dictation. Never switch providers automatically after failure.
+- the user approved the Doubao implementation and default on 2026-11-14. Transcription has four explicit routes: `doubaoIME`, preserved `chatGPTManagedAuth`, `deepSeek`, and advanced `openAICompatible`. Fresh configurations default to Doubao ASR and Doubao text organization; existing saved selections are preserved. ASR and polish can be selected independently in Dictation. The `deepSeek` route sends the complete recording to the fixed DeepSeek API ASR endpoint; DeepSeek Flash polish uses the same app-owned DeepSeek API key and fixed Chat Completions endpoint. DeepSeek ASR accepts no prompt or hint fields. Never switch providers automatically after failure.
 - Doubao uses fixed settings, frontier-audio WebSocket and IME text-organization hosts, app-owned configuration credentials in Keychain, and bundled signed Opus. No browser Cookies or existing Doubao IME credentials are exported. These are private, version-sensitive endpoints; successful probes establish neither a billing guarantee nor public API stability.
 - Keep raw audio and each attempt's route snapshot, ASR/partial ASR, polish inputs/outputs, final text and errors in private local history. Seal successful stages before injection; processing failure must not paste partial text. Cancel closes the independent live cloud task while preserving the recording. Retry reuses the attempt's original routes; interrupted audio requires an explicit partial replay decision.
 - the user approved Stage A quality restoration on 2026-11-10: on macOS 26+, Apple SpeechAnalyzer provides live preview; the complete recording is uploaded to the original ChatGPT account for final transcription, followed by the existing terminology alignment and whole-transcript ChatGPT polish. This supersedes B0 local final ASR. Earlier macOS versions and explicitly selected compatible recovery retain their existing paths. Keep `fastResults` with `volatileResults` for live text. Model capability must be checked by actual preparation; an AssetInventory status alone must not block an available engine. Further cloud polish providers require their own credentials/data destination decision.

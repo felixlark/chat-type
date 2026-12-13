@@ -222,6 +222,9 @@ func openAICompatibleRouteIncludesPromptField() async throws {
     let transcriber = ChatGPTTranscriber(
         authManager: FakeChatGPTAuthManager(),
         config: config,
+        openAICompatibleCredentials: OpenAICompatibleCredentials(
+            environment: [config.openAIAuthTokenEnv: "test-key"]
+        ),
         dataLoader: { request in
             let body = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
             capture.append(request, body: body)
@@ -235,16 +238,6 @@ func openAICompatibleRouteIncludesPromptField() async throws {
         }
     )
 
-    let originalEnvironment = ProcessInfo.processInfo.environment
-    setenv(config.openAIAuthTokenEnv, "test-key", 1)
-    defer {
-        if let existing = originalEnvironment[config.openAIAuthTokenEnv] {
-            setenv(config.openAIAuthTokenEnv, existing, 1)
-        } else {
-            unsetenv(config.openAIAuthTokenEnv)
-        }
-    }
-
     let audio = try makeAudioFixture()
     let result = try await transcriber.transcribe(audio)
 
@@ -252,6 +245,65 @@ func openAICompatibleRouteIncludesPromptField() async throws {
     #expect(capture.bodies().count == 1)
     #expect(capture.bodies()[0].contains("name=\"prompt\""))
     #expect(capture.bodies()[0].contains("budget v2.xlsx"))
+}
+
+@Test
+func openAICompatibleRouteUsesAppOwnedKey() async throws {
+    var config = legacyAccountConfig().transcription
+    config.provider = .openAICompatible
+    config.hintTerms = ["ChatType"]
+
+    let capture = RequestCapture()
+    let transcriber = ChatGPTTranscriber(
+        authManager: FakeChatGPTAuthManager(),
+        config: config,
+        openAICompatibleCredentials: OpenAICompatibleCredentials(
+            keyStore: TestOpenAIAPIKeyStore("keychain-key"),
+            environment: [:]
+        ),
+        dataLoader: { request in
+            capture.append(
+                request,
+                body: String(data: request.httpBody ?? Data(), encoding: .utf8) ?? "",
+                authorizationHeader: request.value(forHTTPHeaderField: "Authorization")
+            )
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            return (Data(#"{"text":"ChatType"}"#.utf8), response)
+        }
+    )
+
+    _ = try await transcriber.transcribe(try makeAudioFixture())
+
+    #expect(capture.authorizations() == ["Bearer keychain-key"])
+}
+
+@Test
+func openAICompatibleRouteRejectsInvalidEndpointBeforeNetwork() async throws {
+    var config = legacyAccountConfig().transcription
+    config.provider = .openAICompatible
+    config.openAITranscriptionURL = "not a URL"
+
+    let transcriber = ChatGPTTranscriber(
+        authManager: FakeChatGPTAuthManager(),
+        config: config,
+        openAICompatibleCredentials: OpenAICompatibleCredentials(
+            keyStore: TestOpenAIAPIKeyStore("keychain-key"),
+            environment: [:]
+        ),
+        dataLoader: { _ in
+            Issue.record("Invalid endpoint must not make a network request")
+            throw URLError(.badURL)
+        }
+    )
+
+    await #expect(throws: (any Error).self) {
+        _ = try await transcriber.transcribe(try makeAudioFixture())
+    }
 }
 
 @Test

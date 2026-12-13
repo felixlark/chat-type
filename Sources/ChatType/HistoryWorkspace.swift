@@ -295,6 +295,10 @@ final class HistoryWorkspaceModel: ObservableObject {
             totalCount += 1
         }
         if selectedRecordID == record.id {
+            let knownAttemptIDs = Set(selectedRecord?.attempts?.map(\.id) ?? [])
+            if let newestAttemptID = record.attempts?.last(where: { !knownAttemptIDs.contains($0.id) })?.id {
+                selectedAttemptID = newestAttemptID
+            }
             if matches {
                 loadRecord(id: record.id)
             } else {
@@ -340,39 +344,30 @@ struct HistoryWorkspaceView: View {
         VStack(spacing: 0) {
             header
 
-            HStack(spacing: 0) {
+            HSplitView {
                 voiceList
-                Divider()
                 detail
+                    .frame(minWidth: 560, maxWidth: .infinity)
             }
-            .background(Color(nsColor: .textBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14)
-                    .stroke(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 1)
-            )
-            .padding(.horizontal, 24)
-            .padding(.bottom, 20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 32)
+            .padding(.bottom, 24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .settingsControlSize()
         .onAppear { model.activate() }
     }
 
     private var header: some View {
         HStack(alignment: .bottom, spacing: 20) {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 6) {
-                    Text("ChatType")
-                    Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
-                    Text("History")
-                }
-                .font(SettingsTypography.caption)
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 10) {
                 Text("History")
                     .font(SettingsTypography.pageTitle)
                 Text("原声、转写、对齐、润色与校正，一屏查看。")
                     .font(SettingsTypography.pageSubtitle)
                     .foregroundStyle(.secondary)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
             }
             Spacer()
             HStack(spacing: 8) {
@@ -383,73 +378,71 @@ struct HistoryWorkspaceView: View {
                     model.refreshIndex()
                 } label: {
                     Label("刷新", systemImage: "arrow.clockwise")
-                        .font(.system(size: 12))
+                        .font(.system(size: 14, weight: .medium))
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.regular)
+                .controlSize(.large)
                 .disabled(model.isLoadingIndex)
                 .help("重新读取本地语音索引")
                 Text("\(model.totalCount) 条")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.secondary)
                 Text("·").foregroundStyle(.tertiary)
                 Label("本机保存", systemImage: "lock")
-                    .font(.system(size: 12))
+                    .font(.system(size: 14))
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 28)
-        .padding(.top, 24)
-        .padding(.bottom, 16)
+        .padding(.horizontal, 40)
+        .padding(.top, 30)
+        .padding(.bottom, 20)
     }
 
     private var voiceList: some View {
         VStack(spacing: 0) {
             VStack(spacing: 10) {
-                HStack(spacing: 7) {
+                HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
+                        .font(SettingsTypography.control)
                         .foregroundStyle(.secondary)
                     TextField("搜索文字、应用或日期", text: Binding(
                         get: { model.query },
                         set: { model.setQuery($0) }
                     ))
                         .textFieldStyle(.plain)
-                        .font(.system(size: 13.5))
+                        .font(SettingsTypography.control)
+                        .controlSize(.large)
+                        .onChange(of: model.query) { _ in
+                            model.reconcileSelection()
+                        }
                 }
-                .padding(.horizontal, 11)
-                .frame(height: 38)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
                 .background(Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 9))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8)
+                    RoundedRectangle(cornerRadius: 9)
                         .stroke(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 1)
                 )
 
-                HStack(spacing: 3) {
+                Picker("筛选", selection: Binding(
+                    get: { model.filter },
+                    set: { model.setFilter($0) }
+                )) {
                     ForEach(HistoryFilter.allCases) { filter in
-                        Button {
-                            model.setFilter(filter)
-                        } label: {
-                            Text(filter.title)
-                                .font(.system(size: 12.5, weight: model.filter == filter ? .semibold : .regular))
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 32)
-                                .background(
-                                    model.filter == filter
-                                        ? Color(nsColor: .textBackgroundColor)
-                                        : Color.clear
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                        Text(filter.title)
+                            .font(SettingsTypography.control)
+                            .tag(filter)
                     }
                 }
-                .padding(3)
-                .background(Color(nsColor: .separatorColor).opacity(0.08))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .pickerStyle(.segmented)
+                .settingsControlSize()
+                .labelsHidden()
+                .onChange(of: model.filter) { _ in
+                    model.reconcileSelection()
+                }
             }
-            .padding(13)
+            .padding(16)
 
             Divider()
 
@@ -465,25 +458,18 @@ struct HistoryWorkspaceView: View {
                 HistoryEmptyState(title: "没有匹配的语音", symbol: "magnifyingglass", detail: "换一个关键词或筛选条件。")
             } else {
                 ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(model.groups) { group in
-                                Text(group.title)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 16)
-                                    .padding(.top, 12)
-                                    .padding(.bottom, 6)
-
+                    List(selection: recordSelection) {
+                        ForEach(model.groups) { group in
+                            Section(group.title) {
                                 ForEach(group.records) { record in
                                     voiceRow(record)
                                         .id(record.id)
+                                        .tag(record.id)
                                 }
                             }
                         }
                     }
-                    .scrollIndicators(.automatic)
+                    .listStyle(.inset)
                     .onChange(of: model.selectedRecordID) { id in
                         guard let id else { return }
                         withAnimation(.easeOut(duration: 0.16)) {
@@ -533,72 +519,63 @@ struct HistoryWorkspaceView: View {
                         .foregroundStyle(.orange)
                 }
             }
-            .font(.system(size: 11))
+            .font(.system(size: 13))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 16)
-            .frame(height: 38)
+            .frame(minHeight: 44)
         }
-        .frame(width: SettingsLayout.historyListWidth)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+        .frame(minWidth: 320, idealWidth: SettingsLayout.historyListWidth, maxWidth: 420)
     }
 
     private func voiceRow(_ record: RecoveryHistorySummary) -> some View {
-        let selected = model.selectedRecordID == record.id
-        return Button {
-            model.selectRecord(record.id)
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(record.status.tone.color)
-                        .frame(width: 7, height: 7)
-                    Text(record.status.label)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(record.status.tone.color)
-                    Spacer()
-                    Text(record.timestamp.formatted(date: .omitted, time: .shortened))
-                        .font(.system(size: 11, design: .rounded))
-                        .foregroundStyle(.secondary)
-                }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(record.status.tone.color)
+                    .frame(width: 7, height: 7)
+                Text(record.status.label)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(record.status.tone.color)
+                Spacer()
+                Text(record.timestamp.formatted(date: .omitted, time: .shortened))
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
 
-                Text(record.displayTitle)
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+            Text(record.displayTitle)
+                .font(.system(size: 15.5, weight: .regular))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
 
-                HStack(spacing: 7) {
-                    Text(record.appName ?? "未记录目标")
-                        .lineLimit(1)
-                    Spacer()
-                    Text(record.formattedDuration)
-                        .monospacedDigit()
-                }
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+            HStack(spacing: 7) {
+                Text(record.appName ?? "未记录目标")
+                    .lineLimit(1)
+                Spacer()
+                Text(record.formattedDuration)
+                    .monospacedDigit()
+            }
+            .font(.system(size: 13))
+            .foregroundStyle(.secondary)
 
-                HStack(spacing: 3) {
-                    ForEach(Array(record.stageStates.enumerated()), id: \.offset) { _, state in
-                        Capsule()
-                            .fill(state.color.opacity(state == .unavailable ? 0.18 : 0.72))
-                            .frame(height: 4)
-                    }
+            HStack(spacing: 3) {
+                ForEach(Array(record.stageStates.enumerated()), id: \.offset) { _, state in
+                    Capsule()
+                        .fill(state.color.opacity(state == .unavailable ? 0.18 : 0.72))
+                        .frame(height: 5)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Color.accentColor.opacity(0.11) : Color.clear)
-            .overlay(alignment: .leading) {
-                if selected {
-                    Rectangle()
-                        .fill(Color.accentColor.opacity(0.55))
-                        .frame(width: 2)
-                }
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private var recordSelection: Binding<UUID?> {
+        Binding(
+            get: { model.selectedRecordID },
+            set: { model.selectRecord($0) }
+        )
     }
 
     @ViewBuilder
@@ -634,15 +611,15 @@ private struct HistoryEmptyState: View {
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: symbol)
-                .font(.system(size: 24))
+                .font(.system(size: 32, weight: .medium))
                 .foregroundStyle(.secondary)
             Text(title)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
             Text(detail)
-                .font(.system(size: 12))
+                .font(.system(size: 15))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 280)
+                .frame(maxWidth: 340)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(20)
@@ -676,14 +653,14 @@ private struct HistoryDetailView: View {
 
     var body: some View {
         let view = presentation
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 16) {
             detailHeader(view)
             stages(view)
             stageSummary(view)
             textChain(view)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: selectedAttemptID) { _ in
             selectedStage = .asr
@@ -692,17 +669,17 @@ private struct HistoryDetailView: View {
 
     private func detailHeader(_ view: HistoryRecordPresentation) -> some View {
         let canRetryOriginal = audioAvailable && !view.selectedAttemptIsDiagnostic
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 14) {
             audioPlayer
 
             HStack(alignment: .center, spacing: 14) {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 7) {
                         Label(view.status.label, systemImage: view.status.tone.symbol)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(view.status.tone.color)
-                            .padding(.horizontal, 9)
-                            .frame(height: 24)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
                             .background(view.status.tone.color.opacity(0.12))
                             .clipShape(Capsule())
                             .fixedSize()
@@ -717,7 +694,7 @@ private struct HistoryDetailView: View {
                                 .lineLimit(1)
                         }
                     }
-                    .font(.system(size: 12))
+                    .font(.system(size: 13.5))
                     .foregroundStyle(.secondary)
 
                     HStack(spacing: 7) {
@@ -728,13 +705,13 @@ private struct HistoryDetailView: View {
                             attemptMenu(view)
                         }
                     }
-                    .font(.system(size: 12))
+                    .font(.system(size: 13.5))
                     .foregroundStyle(.secondary)
 
                     if let detail = view.status.detail,
                        view.status.tone == .attention || view.status.tone == .failure {
                         Label(detail, systemImage: "exclamationmark.triangle.fill")
-                            .font(.system(size: 12))
+                            .font(.system(size: 13.5))
                             .foregroundStyle(view.status.tone.color)
                             .lineLimit(1)
                             .help(detail)
@@ -784,9 +761,9 @@ private struct HistoryDetailView: View {
                 Image(systemName: "clock.arrow.circlepath")
                 Text(view.attemptOptions.first(where: { $0.id == view.selectedAttemptID })?.title ?? "选择尝试")
             }
-            .font(.system(size: 12, weight: .medium))
-            .padding(.horizontal, 7)
-            .frame(height: 26)
+            .font(.system(size: 13.5, weight: .medium))
+            .padding(.horizontal, 9)
+            .frame(minHeight: 30)
             .background(Color(nsColor: .controlBackgroundColor))
             .clipShape(Capsule())
             .contentShape(Capsule())
@@ -807,88 +784,53 @@ private struct HistoryDetailView: View {
                 Text("原始音频缺失；文本、状态与复制功能仍可用。")
                 Spacer()
             }
-            .font(.system(size: 12))
+            .font(.system(size: 15))
             .foregroundStyle(.orange)
-            .padding(12)
+            .padding(16)
             .background(Color.orange.opacity(0.09))
             .clipShape(RoundedRectangle(cornerRadius: 10))
         }
     }
 
     private func stages(_ view: HistoryRecordPresentation) -> some View {
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("处理流程")
-                    .font(.system(size: 13.5, weight: .semibold))
-                Spacer()
-                if view.legacy {
-                    Text("旧记录 · 无分阶段明细")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                } else if let attempt = view.selectedAttempt {
-                    Text("尝试 \(attemptIndex(view, attempt) + 1) · \(attempt.resolvedKind.label)")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if view.legacy {
-                Text("这条记录来自旧版档案。保留原声、ASR 和旧版润色文本，不推断未保存的中间阶段。")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(nsColor: .controlBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 9))
-            } else {
-                HStack(spacing: 6) {
-                    ForEach(view.stages) { stage in
-                        stageButton(stage)
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("处理流程")
+                        .font(SettingsTypography.rowTitle)
+                    Spacer()
+                    if view.legacy {
+                        Text("旧记录 · 无分阶段明细")
+                            .font(SettingsTypography.caption)
+                            .foregroundStyle(.secondary)
+                    } else if let attempt = view.selectedAttempt {
+                        Text("尝试 \(attemptIndex(view, attempt) + 1) · \(attempt.resolvedKind.label)")
+                            .font(SettingsTypography.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
-            }
-        }
-    }
 
-    private func stageButton(_ stage: HistoryStagePresentation) -> some View {
-        let selected = selectedStage == stage.position
-        return Button {
-            selectedStage = stage.position
-        } label: {
-            VStack(spacing: 5) {
-                HStack(spacing: 6) {
-                    Image(systemName: stage.position.systemImage)
-                        .font(.system(size: 15, weight: .semibold))
-                    Text(stage.position.title)
-                        .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                if view.legacy {
+                    Text("这条记录来自旧版档案。保留原声、ASR 和旧版润色文本，不推断未保存的中间阶段。")
+                        .font(SettingsTypography.detail)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                } else {
+                    Picker("处理阶段", selection: $selectedStage) {
+                        ForEach(view.stages) { stage in
+                            Text(stage.position.title)
+                                .font(SettingsTypography.control)
+                                .tag(stage.position)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .settingsControlSize()
+                    .labelsHidden()
                 }
-                Text(stage.detail)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
             }
-            .foregroundStyle(selected ? Color.primary : stage.state.color)
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 56)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 8)
-            .background(selected ? Color.accentColor.opacity(0.11) : Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(
-                        selected
-                            ? Color.accentColor.opacity(0.38)
-                            : Color(nsColor: .separatorColor).opacity(0.24),
-                        lineWidth: 1
-                    )
-            )
-            .contentShape(Rectangle())
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(stage.position.title)：\(stage.detail)")
-        .help("\(stage.position.title)：\(stage.detail)")
     }
 
     @ViewBuilder
@@ -896,20 +838,20 @@ private struct HistoryDetailView: View {
         if !view.legacy, let stage = view.stages.first(where: { $0.position == selectedStage }) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: stage.position.systemImage)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(stage.state.color)
-                    .frame(width: 18)
+                    .frame(width: 22)
                 Text(stage.position.title)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 15.5, weight: .semibold))
                 Text(view.stageNarrative(for: stage.position))
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 15.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
             .background(Color(nsColor: .controlBackgroundColor).opacity(0.7))
             .clipShape(RoundedRectangle(cornerRadius: 9))
             .accessibilityElement(children: .combine)
@@ -918,13 +860,15 @@ private struct HistoryDetailView: View {
 
     private func textChain(_ view: HistoryRecordPresentation) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 12) {
                 Text("文本链")
-                    .font(.system(size: 13.5, weight: .semibold))
-                Spacer()
+                    .font(.system(size: 18, weight: .semibold))
+                Spacer(minLength: 8)
                 Text("ASR 原文 → 对齐 → 输出")
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 13))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                copyFinalTextButton(view)
             }
 
             HStack(spacing: 0) {
@@ -946,12 +890,31 @@ private struct HistoryDetailView: View {
         .frame(maxHeight: .infinity)
     }
 
+    private func copyFinalTextButton(_ view: HistoryRecordPresentation) -> some View {
+        let key = "final-\(record.id)-\(view.selectedAttemptID?.uuidString ?? "legacy")"
+        let text = view.finalTextForCopy
+        let copied = copiedKey == key
+        return Button {
+            guard let text else { return }
+            copy(text, key: key)
+        } label: {
+            Label(copied ? "已复制最终文本" : "复制最终文本", systemImage: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(minWidth: 176, minHeight: 40)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .disabled(text == nil)
+        .help(text == nil ? "所选尝试没有可复制的最终文本。" : "复制所选尝试的最终文本。")
+        .accessibilityLabel(copied ? "已复制最终文本" : "复制最终文本")
+    }
+
     private func artifactColumn(_ artifact: HistoryTextArtifact) -> some View {
         let isSelected = selectedArtifact == artifact.kind
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Text(artifact.kind.title)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 14.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 copyButton(for: artifact)
@@ -959,7 +922,7 @@ private struct HistoryDetailView: View {
 
             if let note = artifact.note, !note.isEmpty {
                 Text(note)
-                    .font(.system(size: 11))
+                    .font(.system(size: 13))
                     .foregroundStyle(artifact.isFailurePartial ? .orange : .secondary)
                     .lineLimit(1)
                     .help(note)
@@ -968,14 +931,14 @@ private struct HistoryDetailView: View {
             ScrollView(.vertical) {
                 if let text = artifact.text, !text.isEmpty {
                     Text(text)
-                        .font(.system(size: 13))
+                        .font(.system(size: 15.5))
                         .foregroundStyle(artifact.isFailurePartial ? .secondary : .primary)
-                        .lineSpacing(2)
+                        .lineSpacing(4)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                 } else {
                     Text("未生成")
-                        .font(.system(size: 12.5))
+                        .font(.system(size: 14.5))
                         .foregroundStyle(.secondary)
                         .italic()
                         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -983,13 +946,9 @@ private struct HistoryDetailView: View {
             }
             .scrollIndicators(.hidden)
         }
-        .padding(12)
+        .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(isSelected ? Color.accentColor.opacity(0.045) : Color.clear)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            selectedStage = stagePosition(for: artifact.kind)
-        }
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .stroke(isSelected ? Color.accentColor.opacity(0.22) : Color.clear, lineWidth: 1)
@@ -1006,7 +965,7 @@ private struct HistoryDetailView: View {
         } label: {
             Image(systemName: copiedKey == key ? "checkmark" : "doc.on.doc")
                 .font(.system(size: 12, weight: .medium))
-                .frame(width: 28, height: 28)
+                .frame(width: 32, height: 32)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
@@ -1021,14 +980,6 @@ private struct HistoryDetailView: View {
         case .alignment: return .aligned
         case .polish, .correction, .output: return .output
         case .audio: return nil
-        }
-    }
-
-    private func stagePosition(for artifact: HistoryTextArtifactKind) -> HistoryStagePosition {
-        switch artifact {
-        case .asr: return .asr
-        case .aligned: return .alignment
-        case .output: return .polish
         }
     }
 
@@ -1065,8 +1016,8 @@ private struct HistoryAudioPlayerView: View {
                 model.toggle()
             } label: {
                 Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 40, height: 40)
+                    .font(.system(size: 18, weight: .semibold))
+                    .frame(width: 48, height: 48)
                     .foregroundStyle(.white)
                     .background(Color.accentColor)
                     .clipShape(Circle())
@@ -1078,20 +1029,20 @@ private struct HistoryAudioPlayerView: View {
             HistoryWaveformView(peaks: model.peaks, progress: model.progress) { fraction in
                 model.seek(to: fraction)
             }
-            .frame(height: 40)
+            .frame(height: 48)
 
             VStack(alignment: .trailing, spacing: 2) {
                 Text("\(format(model.currentTime)) / \(format(model.duration))")
-                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .font(.system(size: 14, weight: .medium, design: .rounded))
                     .monospacedDigit()
                 Text("本机原声")
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 13))
                     .foregroundStyle(.secondary)
             }
-            .frame(width: 104, alignment: .trailing)
+            .frame(width: 124, alignment: .trailing)
         }
-        .padding(.horizontal, 15)
-        .padding(.vertical, 11)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .onDisappear { model.stop() }

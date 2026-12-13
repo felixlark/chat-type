@@ -15,6 +15,8 @@ extension TranscriptionProvider {
             return [.livePreview, .recognition]
         case .chatGPTManagedAuth:
             return [.recognition]
+        case .deepSeek:
+            return [.recognition]
         case .openAICompatible:
             return [.recognition]
         }
@@ -26,6 +28,8 @@ extension TranscriptionProvider {
             return "豆包"
         case .chatGPTManagedAuth:
             return "ChatGPT 账户"
+        case .deepSeek:
+            return "DeepSeek API"
         case .openAICompatible:
             let model = config.openAIModel.trimmingCharacters(in: .whitespacesAndNewlines)
             return model.isEmpty ? "模型未填写" : model
@@ -47,6 +51,8 @@ extension TextPolishProviderID {
             return "GLM-4.7-Flash"
         case .qwenFlash:
             return "Qwen Flash"
+        case .deepSeekFlash:
+            return "DeepSeek Flash"
         }
     }
 }
@@ -59,13 +65,16 @@ struct WorkflowModelPresentation: Equatable, Sendable {
         if config.livePreviewEnabled,
            let preview = config.livePreviewProvider.resolvedSource(
                for: config.provider,
-               applePreviewAvailable: applePreviewAvailable
+               applePreviewAvailable: applePreviewAvailable,
+               openAIEndpoint: config.openAITranscriptionURL
            ) {
             switch preview {
             case .doubaoIME:
                 models.append("豆包实时")
             case .appleSpeech:
                 models.append("Apple 本机预览")
+            case .openAIRealtime:
+                models.append("OpenAI 实时预览")
             }
         }
 

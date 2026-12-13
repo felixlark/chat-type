@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 @Test
-func liveTextInjectorPastesIntoLaunchAppEditorAfterFocusMovesAway() async throws {
+func liveTextInjectorFallsBackWhenLaunchAppFocusMovesAway() async throws {
     guard ProcessInfo.processInfo.environment["CHATTYPE_LIVE_TEXTINJECTOR_ACCEPTANCE"] == "1" else {
         return
     }
@@ -59,7 +59,10 @@ func liveTextInjectorPastesIntoLaunchAppEditorAfterFocusMovesAway() async throws
         restoreDelayMilliseconds: 50,
         launchAppContext: launchAppContext
     )
-    #expect(outcome == .pasted)
+    #expect(
+        outcome == .copiedToClipboard(reason: .originalTargetUnavailable) ||
+            outcome == .copiedToClipboard(reason: .noEditableTarget)
+    )
 
     try await Task.sleep(nanoseconds: 400_000_000)
     let documentText = try runAppleScript("""
@@ -68,13 +71,13 @@ func liveTextInjectorPastesIntoLaunchAppEditorAfterFocusMovesAway() async throws
       return ""
     end tell
     """)
-    #expect(documentText.contains(phrase))
+    #expect(documentText.isEmpty)
     #expect(NSPasteboard.general.string(forType: .string) == phrase)
 }
 
 @MainActor
 @Test
-func liveTextInjectorPastesIntoCodexComposerAfterFocusMovesAway() async throws {
+func liveTextInjectorFallsBackWhenCodexComposerFocusMovesAway() async throws {
     guard ProcessInfo.processInfo.environment["CHATTYPE_LIVE_CODEX_ACCEPTANCE"] == "1" else {
         return
     }
@@ -111,21 +114,10 @@ func liveTextInjectorPastesIntoCodexComposerAfterFocusMovesAway() async throws {
         restoreDelayMilliseconds: 50,
         launchAppContext: launchAppContext
     )
-    #expect(outcome == .pasted)
-
-    try await Task.sleep(nanoseconds: 500_000_000)
-    _ = try runAppleScript("""
-    tell application "Codex" to activate
-    delay 0.4
-    tell application "System Events"
-      keystroke "a" using command down
-      delay 0.1
-      keystroke "c" using command down
-    end tell
-    delay 0.3
-    """)
-    let copiedBack = NSPasteboard.general.string(forType: .string)
-    #expect(copiedBack?.contains(phrase) == true)
+    #expect(
+        outcome == .copiedToClipboard(reason: .originalTargetUnavailable) ||
+            outcome == .copiedToClipboard(reason: .noEditableTarget)
+    )
     #expect(NSPasteboard.general.string(forType: .string) == phrase)
 }
 

@@ -39,6 +39,7 @@ struct PreferencesView: View {
     @StateObject var providers: SettingsResource<SettingsProviderEnvironment>
     @StateObject var usage: SettingsResource<SettingsPolishUsage>
     @StateObject var historyWorkspace: HistoryWorkspaceModel
+    @ObservedObject var textReplacement: TextReplacementQuickAddController
     var authSnapshot: ChatGPTAuthSnapshot {
         get { providers.value.auth }
         nonmutating set { let value = newValue; providers.update { var copy = $0; copy.auth = value; return copy } }
@@ -57,15 +58,25 @@ struct PreferencesView: View {
         get { providers.value.qwenKeySaved }
         nonmutating set { let value = newValue; providers.update { var copy = $0; copy.qwenKeySaved = value; return copy } }
     }
-    @State var polishTestGeneration = UUID()
+    @State var markpipeKeyInput = ""
+    var markpipeKeySaved: Bool {
+        get { providers.value.markpipeKeySaved }
+        nonmutating set { let value = newValue; providers.update { var copy = $0; copy.markpipeKeySaved = value; return copy } }
+    }
     @State var glmKeyInput = ""
     var glmKeySaved: Bool {
         get { providers.value.glmKeySaved }
         nonmutating set { let value = newValue; providers.update { var copy = $0; copy.glmKeySaved = value; return copy } }
     }
-    @State var testingTextPolish = false
     let qwenKeyStore: any QwenKeyStoring
     let glmKeyStore: any GLMKeyStoring
+    let markpipeKeyStore: any MarkpipeKeyStoring
+    @State var openAIKeyInput = ""
+    var openAIKeySaved: Bool {
+        get { providers.value.openAIKeySaved }
+        nonmutating set { let value = newValue; providers.update { var copy = $0; copy.openAIKeySaved = value; return copy } }
+    }
+    let openAIKeyStore: any OpenAIAPIKeyStoring
     @State var textPolishMessage: String?
     @State var textPolishMessageIsError = false
     let authManager: ChatGPTAuthManager
@@ -83,6 +94,8 @@ struct PreferencesView: View {
         initialConfig: AppConfig,
         draft: PreferencesDraft? = nil,
         authManager: ChatGPTAuthManager,
+        textReplacement: TextReplacementQuickAddController,
+        openAIKeyStore: any OpenAIAPIKeyStoring = KeychainOpenAIAPIKeyStore(),
         onSave: @escaping (AppConfig) -> Result<Void, any Error>,
         onImportAppleContactRemarks: @escaping () async -> Result<TerminologyImportResult, any Error>,
         onImportWeixinRemarks: @escaping () async -> Result<TerminologyImportResult, any Error>,
@@ -94,14 +107,19 @@ struct PreferencesView: View {
         onOpenConfigFolder: @escaping () -> Void,
         focusRecoveryHistory: Bool = false,
         glmKeyStore: any GLMKeyStoring = KeychainGLMKeyStore(),
-        qwenKeyStore: any QwenKeyStoring = KeychainQwenKeyStore()
+        qwenKeyStore: any QwenKeyStoring = KeychainQwenKeyStore(),
+        markpipeKeyStore: any MarkpipeKeyStoring = KeychainMarkpipeKeyStore()
     ) {
         self.qwenKeyStore = qwenKeyStore
         self.glmKeyStore = glmKeyStore
+        self.markpipeKeyStore = markpipeKeyStore
+        self.openAIKeyStore = openAIKeyStore
+        _textReplacement = ObservedObject(wrappedValue: textReplacement)
         _draft = ObservedObject(wrappedValue: draft ?? PreferencesDraft(config: initialConfig))
         _providers = StateObject(wrappedValue: SettingsResource(SettingsProviderEnvironment()) {
             SettingsProviderEnvironment(auth: authManager.authSnapshot(), browser: authManager.browserBridgeSnapshot(),
                 qwenKeySaved: qwenKeyStore.contains(), glmKeySaved: glmKeyStore.contains(),
+                markpipeKeySaved: markpipeKeyStore.contains(), openAIKeySaved: openAIKeyStore.contains(),
                 doubaoInstalled: SettingsProviderEnvironment.doubaoIsInstalled(), checked: true)
         })
         _usage = StateObject(wrappedValue: SettingsResource(SettingsPolishUsage()) { try SettingsPolishUsage.read() })
@@ -128,7 +146,8 @@ struct PreferencesView: View {
         RuntimePreflight.issues(
             for: config,
             environment: ProcessInfo.processInfo.environment,
-            authSnapshotProvider: { authSnapshot }
+            authSnapshotProvider: { authSnapshot },
+            openAIKeyAvailable: { openAIKeySaved }
         )
     }
 
@@ -199,65 +218,15 @@ struct PreferencesView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        NavigationSplitView {
             sidebar
-
-            Divider()
-
-            VStack(spacing: 0) {
-                if selectedSection == .recovery {
-                    HistoryWorkspaceView(
-                        model: historyWorkspace,
-                        recoveryDirectoryURL: recoveryDirectoryURL,
-                        onRetryRecoveryRecord: onRetryRecoveryRecord,
-                        onReprocessRecoveryRecord: onReprocessRecoveryRecord
-                    )
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: SettingsLayout.sectionSpacing) {
-                            sectionHeader
-                            selectedSectionView
-                        }
-                        .padding(SettingsLayout.pagePadding)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .id(selectedSection)
-                }
-
-                Divider()
-
-                HStack {
-                    Button("打开配置文件夹", action: onOpenConfigFolder)
-                        .buttonStyle(.bordered)
-                        .font(SettingsTypography.body)
-                        .controlSize(.large)
-                        .frame(minWidth: 120)
-                    Spacer()
-                    Text(saveMessage)
-                        .font(SettingsTypography.detail)
-                        .foregroundStyle(saveIsError ? .red : .secondary)
-                        .lineLimit(2)
-                    Button("保存设置") {
-                        _ = draft.apply(using: onSave)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .font(SettingsTypography.bodyEmphasis)
-                    .controlSize(.large)
-                    .frame(minWidth: 96)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(draft.isRecordingShortcut)
-                }
-                .padding(.horizontal, 22)
-                .padding(.vertical, 14)
-                .background(Color(nsColor: .windowBackgroundColor))
-                .frame(minHeight: 58)
-                .fixedSize(horizontal: false, vertical: true)
-                .layoutPriority(1)
-            }
-            .background(Color(nsColor: .windowBackgroundColor))
+        } detail: {
+            detail
         }
-        .frame(minWidth: 1200, minHeight: 680)
+        .navigationSplitViewStyle(.balanced)
+        .font(SettingsTypography.body)
+        .settingsControlSize()
+        .frame(minWidth: 1200, minHeight: 760)
         .onChange(of: config) { _ in
             saveMessage = "尚未应用 · 保存设置后使用新快捷键；新录音或按当前流程重跑时应用流程选择。"
             saveIsError = false
@@ -282,77 +251,149 @@ struct PreferencesView: View {
         .onAppear { providers.refresh(); if selectedSection == .recovery { historyWorkspace.activate() } }
         .onChange(of: selectedSection) { section in
             draft.endShortcutCapture()
+            draft.endTextReplacementShortcutCapture()
             if section == .recovery { historyWorkspace.activate() }
         }
-        .onDisappear { draft.endShortcutCapture(); providers.cancel(); usage.cancel(); historyWorkspace.cancel() }
+        .onDisappear {
+            draft.endShortcutCapture()
+            draft.endTextReplacementShortcutCapture()
+            providers.cancel()
+            usage.cancel()
+            historyWorkspace.cancel()
+        }
     }
 
     var sidebar: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("ChatType")
-                    .font(.system(size: 26, weight: .semibold))
+                    .font(.system(size: 28, weight: .bold))
                 Text("Speak. Make it clear.")
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 14))
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 24)
-            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
+            .padding(.bottom, 16)
 
-            ForEach(SettingsSection.allCases) { section in
-                Button {
-                    selectedSection = section
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: section.icon)
-                            .font(.system(size: 16, weight: .medium))
-                            .frame(width: 20)
-                        Text(section.rawValue)
-                        Spacer()
-                    }
-                    .font(SettingsTypography.nav)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(
-                        selectedSection == section
-                            ? Color.accentColor.opacity(0.12)
-                            : Color.clear
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .contentShape(Rectangle())
+            List(selection: sectionSelection) {
+                ForEach(SettingsSection.allCases) { section in
+                    Label(section.rawValue, systemImage: section.icon)
+                        .font(SettingsTypography.nav)
+                        .imageScale(.large)
+                        .padding(.vertical, 6)
+                        .tag(section)
                 }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 8)
             }
+            .listStyle(.sidebar)
+            .controlSize(.large)
 
-            Spacer()
+            Divider()
             Label("\(draft.activeShortcut.title) 开始 / 停止", systemImage: "mic")
-                .font(.system(size: 12))
+                .font(.system(size: 14))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 18)
-                .padding(.bottom, 18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
         }
-        .frame(width: SettingsLayout.sidebarWidth)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 300)
     }
 
     var sectionHeader: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Text("ChatType")
-                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
-                Text(selectedSection.rawValue)
-            }
-            .font(SettingsTypography.caption)
-            .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 10) {
             Text(selectedSection.rawValue)
                 .font(SettingsTypography.pageTitle)
             Text(sectionSubtitle)
                 .font(SettingsTypography.pageSubtitle)
                 .foregroundStyle(.secondary)
+                .lineSpacing(3)
+                .textSelection(.enabled)
         }
-        .padding(.bottom, 2)
+        .padding(.bottom, 4)
+    }
+
+    private var sectionSelection: Binding<SettingsSection?> {
+        Binding(
+            get: { selectedSection },
+            set: { section in
+                if let section {
+                    selectedSection = section
+                }
+            }
+        )
+    }
+
+    private var detail: some View {
+        detailContent
+            .safeAreaInset(edge: .top, spacing: 0) {
+                actionBar
+            }
+    }
+
+    @ViewBuilder
+    private var detailContent: some View {
+        if selectedSection == .recovery {
+            HistoryWorkspaceView(
+                model: historyWorkspace,
+                recoveryDirectoryURL: recoveryDirectoryURL,
+                onRetryRecoveryRecord: onRetryRecoveryRecord,
+                onReprocessRecoveryRecord: onReprocessRecoveryRecord
+            )
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: SettingsLayout.sectionSpacing) {
+                    sectionHeader
+                    selectedSectionView
+                }
+                .frame(maxWidth: SettingsLayout.contentMaxWidth, alignment: .leading)
+                .padding(.horizontal, SettingsLayout.pagePadding)
+                .padding(.top, SettingsLayout.pageTopPadding)
+                .padding(.bottom, 44)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .id(selectedSection)
+        }
+    }
+
+    private var actionBar: some View {
+        HStack(spacing: 16) {
+            Button(action: onOpenConfigFolder) {
+                Label("打开配置文件夹", systemImage: "folder")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+
+            Spacer(minLength: 16)
+
+            Text(saveMessage)
+                .font(SettingsTypography.detail)
+                .foregroundStyle(saveIsError ? .red : .secondary)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(1)
+                .textSelection(.enabled)
+                .help(saveMessage)
+
+            Button {
+                _ = draft.apply(using: onSave)
+            } label: {
+                Label("保存设置", systemImage: "checkmark")
+                    .font(SettingsTypography.bodyEmphasis)
+                    .frame(minWidth: 118)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .frame(minHeight: 36)
+            .keyboardShortcut(.defaultAction)
+            .disabled(draft.isRecordingShortcut || draft.isRecordingTextReplacementShortcut)
+        }
+        .padding(.horizontal, 32)
+        .padding(.vertical, 16)
+        .background(.bar)
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
     }
 
     var sectionSubtitle: String {
@@ -371,7 +412,7 @@ struct PreferencesView: View {
             accountOverviewCard
         case .workflow:
             ProcessingFlowView(config: $draft.config.transcription, injection: $draft.config.injection, chatGPTReady: authSnapshot.state == .ready,
-                glmReady: glmKeySaved, qwenReady: qwenKeySaved,
+                glmReady: glmKeySaved, qwenReady: qwenKeySaved, deepSeekReady: markpipeKeySaved,
                 recognitionOptions: transcriptionAccountCard, polishOptions: aiPolishCard,
                 termsOptions: terminologyEditor(.term), correctionOptions: terminologyEditor(.correction))
         case .recovery: EmptyView()

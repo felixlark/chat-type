@@ -290,6 +290,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     private struct HistoryCandidate {
         let id: UUID
         let sortDate: Date
+        let sortID: String
         let journalURL: URL?
         let legacyRecord: RecoveryRecord?
         let audioAvailable: Bool
@@ -299,6 +300,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         let recordsDirectoryDate: Date?
         let audioDirectoryDate: Date?
         let legacyIndexDate: Date?
+        let journalDates: Set<Date>
         let candidates: [HistoryCandidate]
     }
 
@@ -308,9 +310,11 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     private let snapshots: RecoverySnapshots
     private var writeStats = RecoveryWriteStats()
     private var historyReadStats = RecoveryHistoryReadStats()
-    private var unreadableJournals = 0
+    private var unreadableJournalIDs = Set<UUID>()
     private var historyCandidateCache: HistoryCandidateCache?
     private let logger = Logger(subsystem: AppIdentity.loggingSubsystem, category: "Recovery")
+
+    private var unreadableJournals: Int { unreadableJournalIDs.count }
 
     init(fileManager: FileManager = .default, directoryURL: URL? = nil, retainedLimit: Int = 10,
          snapshotSynchronizer: ((URL) throws -> Void)? = nil) {
@@ -480,7 +484,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         var skipped = 0
         for record in candidates {
             guard let restored = try? hydrate(record) else {
-                unreadableJournals += 1
+                unreadableJournalIDs.insert(record.id)
                 continue
             }
             if skipped < offset {
@@ -496,12 +500,12 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     func loadHistoryIndex() throws -> RecoveryHistoryIndex {
         lock.lock(); defer { lock.unlock() }
         let (records, unreadable) = try loadHistorySummaryRecordsUnlocked()
-        unreadableJournals = unreadable
+        unreadableJournalIDs = unreadable
         return RecoveryHistoryIndex(
             records: records
                 .map { RecoveryHistorySummary(record: $0, recoveryDirectoryURL: directoryURL) }
                 .sorted { $0.timestamp > $1.timestamp },
-            unreadableCount: unreadable
+            unreadableCount: unreadable.count
         )
     }
 
@@ -517,6 +521,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         }
 
         let candidates = try loadHistoryCandidatesUnlocked()
+        unreadableJournalIDs = unreadableIDs(from: candidates)
         let start: Int
         if let cursor {
             start = candidates.firstIndex {
@@ -534,7 +539,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 lastExamined = index
                 let candidate = candidates[index]
                 guard let summary = try? historySummaryRecord(for: candidate) else {
-                    unreadableJournals += 1
+                    unreadableJournalIDs.insert(candidate.id)
                     continue
                 }
                 guard filter.includes(summary),
@@ -641,7 +646,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 }
             }
         }
-        var unreadable = 0
+        var unreadableRecordIDs = Set<UUID>()
         if fileManager.fileExists(atPath: journalDirectoryURL.path) {
             for url in try fileManager.contentsOfDirectory(at: journalDirectoryURL, includingPropertiesForKeys: nil)
                 where url.pathExtension == "json" {
@@ -651,12 +656,12 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 records.removeValue(forKey: id)
                 if let record = try? readJournal(url, expectedID: id, hydrateSnapshots: hydrateSnapshots) {
                     records[record.id] = record
-                } else { unreadable += 1 }
+                } else { unreadableRecordIDs.insert(id) }
             }
         }
-        if unreadable != unreadableJournals {
-            unreadableJournals = unreadable
-            if unreadable > 0 { logger.error("\(unreadable, privacy: .public) recovery journal(s) could not be read; original files retained, no fallback or orphan replacement.") }
+        if unreadableRecordIDs != unreadableJournalIDs {
+            unreadableJournalIDs = unreadableRecordIDs
+            if unreadableRecordIDs.count > 0 { logger.error("\(unreadableRecordIDs.count, privacy: .public) recovery journal(s) could not be read; original files retained, no fallback or orphan replacement.") }
         }
         return Array(records.values)
     }
@@ -666,10 +671,19 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         let audioDate = try? audioDirectoryURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         let legacyIndexURL = directoryURL.appendingPathComponent("recovery-history.jsonl")
         let legacyDate = try? legacyIndexURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        let journalURLs = (try? fileManager.contentsOfDirectory(
+            at: journalDirectoryURL,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ))?.filter { $0.pathExtension.lowercased() == "json" } ?? []
+        let journalDates = Set(journalURLs.map { url in
+            (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        })
         if let historyCandidateCache,
            historyCandidateCache.recordsDirectoryDate == recordsDate,
            historyCandidateCache.audioDirectoryDate == audioDate,
-           historyCandidateCache.legacyIndexDate == legacyDate {
+           historyCandidateCache.legacyIndexDate == legacyDate,
+           historyCandidateCache.journalDates == journalDates {
             return historyCandidateCache.candidates
         }
 
@@ -704,6 +718,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             byID[record.id] = HistoryCandidate(
                 id: record.id,
                 sortDate: record.timestamp,
+                sortID: record.id.uuidString,
                 journalURL: nil,
                 legacyRecord: record,
                 audioAvailable: audioDates[record.id] != nil
@@ -718,15 +733,15 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             )
             for url in urls where url.pathExtension.lowercased() == "json" {
                 guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
-                let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
-                let sortDate = audioDates[id]
-                    ?? values?.creationDate
-                    ?? values?.contentModificationDate
+                let journalTimestamp = historyTimestamp(from: url)
+                let sortDate = journalTimestamp
                     ?? legacyRecords[id]?.timestamp
+                    ?? audioDates[id]
                     ?? .distantPast
                 byID[id] = HistoryCandidate(
                     id: id,
                     sortDate: sortDate,
+                    sortID: id.uuidString,
                     journalURL: url,
                     legacyRecord: legacyRecords[id],
                     audioAvailable: audioDates[id] != nil
@@ -736,12 +751,13 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
         let candidates = byID.values.sorted {
             if $0.sortDate != $1.sortDate { return $0.sortDate > $1.sortDate }
-            return $0.id.uuidString > $1.id.uuidString
+            return $0.sortID > $1.sortID
         }
         historyCandidateCache = HistoryCandidateCache(
             recordsDirectoryDate: recordsDate,
             audioDirectoryDate: audioDate,
             legacyIndexDate: legacyDate,
+            journalDates: journalDates,
             candidates: candidates
         )
         return candidates
@@ -771,7 +787,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         )
     }
 
-    private func loadHistorySummaryRecordsUnlocked() throws -> ([RecoveryRecord], Int) {
+    private func loadHistorySummaryRecordsUnlocked() throws -> ([RecoveryRecord], Set<UUID>) {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         var byID: [UUID: RecoveryRecord] = [:]
@@ -787,7 +803,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             }
         }
 
-        var unreadable = 0
+        var unreadableRecordIDs = Set<UUID>()
         if fileManager.fileExists(atPath: journalDirectoryURL.path) {
             for url in try fileManager.contentsOfDirectory(at: journalDirectoryURL, includingPropertiesForKeys: nil)
                 where url.pathExtension == "json" {
@@ -797,13 +813,19 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                       let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let record = historySummaryRecord(from: object),
                       record.id == id else {
-                    unreadable += 1
+                    unreadableRecordIDs.insert(id)
                     continue
                 }
                 byID[record.id] = record
             }
         }
-        return (Array(byID.values), unreadable)
+        return (Array(byID.values), unreadableRecordIDs)
+    }
+
+    private func historyTimestamp(from url: URL) -> Date? {
+        guard let data = try? Data(contentsOf: url),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return historyDate(object["timestamp"])
     }
 
     private func historySummaryRecord(from object: [String: Any]) -> RecoveryRecord? {
@@ -890,10 +912,23 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         )
     }
 
-    private func historyDate(_ value: Any?) -> Date? {
+    private nonisolated func historyDate(_ value: Any?) -> Date? {
         guard let string = value as? String else { return nil }
         if let date = try? Self.fractionalHistoryDateStyle.parse(string) { return date }
         return try? Self.historyDateStyle.parse(string)
+    }
+
+    private func unreadableIDs(from candidates: [HistoryCandidate]) -> Set<UUID> {
+        Set(candidates.compactMap { candidate in
+            guard let url = candidate.journalURL else { return nil }
+            guard
+                  let data = try? Data(contentsOf: url),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  historySummaryRecord(from: object)?.id == candidate.id else {
+                return candidate.id
+            }
+            return nil
+        })
     }
 
     private func readJournal(_ url: URL, expectedID: UUID?, hydrateSnapshots: Bool = true) throws -> RecoveryRecord {

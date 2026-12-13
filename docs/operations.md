@@ -1,3 +1,11 @@
+## Capability-based native paste (2026-12-07)
+
+Native text controls can expose a focused editable area without a readable selected range. The prior capture path treated that missing range as proof that no editable target existed and copied the transcript without sending a paste. Capture now uses Accessibility capabilities instead of an application identity. Standard text roles require explicit `AXIsEditable` or a writable `AXValue`; a writable selection alone is not insertion evidence because read-only text views can expose one. Other roles require explicit editable state plus a writable value or selection. Secure text fields and controls that explicitly report themselves as non-editable remain excluded. The same capability scan is repeated immediately before the paste event; a control that becomes secure, read-only, disabled, or otherwise non-insertable during recording receives no key event and falls back to the clipboard.
+
+An empty target can be anchored without a readable selection only from a definite empty value, a single structural newline, or `AXPlaceholderValue` with an exact zero character count. `AXTitle` is never treated as a placeholder. When `AXNumberOfCharacters` is available it must agree with the inferred empty state. If a readable selection appears later and differs from the frozen caret anchor, capture falls back instead of guessing. Non-empty targets without a readable selection are not anchored and fall back to the clipboard. Captured targets now use the same one-shot native Command-V path and exact value receipt on every invocation; a non-empty draft is never overwritten by guessing a caret position.
+
+The one-shot path no longer sends a global Command-V when it cannot capture a target identity. It preserves the transcript in the clipboard and reports no editable target instead of claiming an unobserved paste. The pinned path observes focus only: it never activates an app, raises a window, or writes focus or selection. If the original app, window, control, or selection is no longer active at paste time, it copies the transcript rather than chasing the user. Clipboard ownership is checked both before returning that copied fallback and before the event; if another writer takes the clipboard during the wait, the user's new clipboard is kept and the visible `clipboardChanged` error is raised. A target that disappears, changes focus, or returns an unreadable or non-exact result remains `outputUnknown`; the event is never resent and the clipboard is not restored before a possible delayed consumer.
+
 ## Paste receipt hardening (2026-12-01)
 
 Some web composers expose placeholder text as their entire AXValue. Codex can return `Ask for follow-up changes` without a trailing newline; after a real paste, the same control returns only the final text. Receipt matching therefore treats a placeholder-only value as empty only when the selection is at offset zero, and still requires the observed value to equal the inserted text or that text plus one newline. Arbitrary surrounding text never matches.
@@ -5,6 +13,38 @@ Some web composers expose placeholder text as their entire AXValue. Codex can re
 The synthetic paste is one complete chord: left Command down, V down, V up, left Command up, with 8 ms between events and a private event source. The event is sent once. Output observation is classified as `delivered`, `unchanged`, or `ambiguous`: only `delivered` reports success; `unchanged` requires the original control to retain focus and preserves the transcript in the clipboard without claiming a paste; focus loss or any other uncertainty is `ambiguous`, which retains `outputUnknown`, does not restore the clipboard, and never resends the event.
 
 When a recording did not pin a target at capture time, one-shot injection now captures the current AX text target before output and uses the same receipt and conservative fallback path. Tests cover placeholder-only Codex receipts, delayed exact receipts, clipboard ownership, focus loss, selection changes, empty web paragraphs, and UTF-16 emoji selections.
+
+## 157 设置界面可读性与原生设计规范重构（2026-11-26）
+
+安装版 155 的截图确认问题不是单一控件：主设置正文按 macOS 默认 13pt 渲染，辅助文字降到 12pt/11pt，窗口最大化后内容又横铺近整屏，导致同等字号下更难读。macOS HIG 的默认正文确实是 13pt，但同页也明确要求在实际阅读困难时增大字号；2027 设计更新又提高了列表和表单的行高、留白，并增加 extra-large 控件。macOS 不支持 Dynamic Type，因此本项目需要显式维护一套更易读的固定字号和可响应窗口的排版。
+
+本次依据 Apple 官方的 Typography、Layout、Materials、Accessibility、Designing for macOS、Adopting Liquid Glass、WWDC26 iOS 和 Design guides 重做：正文 16pt、说明 15pt、行标题 18pt、分组标题 22pt、页标题 34pt；正文列最大 980pt 并居中，页面水平留白 40pt，卡片内边距 24pt，分组间距 30pt。控件在 macOS 14+ 使用 extra-large，macOS 13 使用 large；侧栏、顶部 `.bar`、sheet、List 和 GroupBox 继续使用系统组件，让 macOS 26+ 自动采用 Liquid Glass，而不把 Liquid Glass 用进内容层。保存操作从窗口底部移到固定顶部操作栏，符合 macOS 不把关键控件放在窗口底部的指导。
+
+安装版 157 已对 Account、Workflow、History、Settings 四页逐一截图核对：正文、服务说明、表单标签和历史文本均明显放大；术语列表、History 三列文本、密钥 sheet、快捷键录入页和顶部保存栏无裁切或重叠。`scripts/check.sh` 通过 438 个 Swift 测试、58 个 Python 工具测试、shell/policy/landing checks 和打包元数据检查。最终安装版仍在 `/Applications/ChatType.app` 正常运行，设置窗口保留在 Account 页。
+
+## 155 History 新尝试选中与最终文本复制（2026-11-26）
+
+“按当前流程重跑”成功后，新 attempt 的文字已经写入 journal，但 History 仍保留旧 attempt 的选择，界面因此显示旧失败尝试的三列“未生成”。这不是转写为空；同一记录里已有带 ASR、对齐、润色和终稿的新 attempt。现在每次 journal 追加新 attempt 时自动选中它，只更新同一 attempt 时继续尊重用户手动选择。
+
+此前同类修复只存在于未提交的 checkout；后续安装版从另一条干净分支构建，因此没有包含该修复。本次把自动选中和文本职责加入提交范围，并用回归测试覆盖新 attempt 出现后才切换选择。History 文本链新增较大的“复制最终文本”按钮，只复制所选 attempt 已接受的最终文本；所选尝试没有终稿时禁用，不回退到另一次尝试的部分结果。
+
+## 152 设置窗口原生编辑命令与界面升级（2026-11-26）
+
+根因不是 SwiftUI `TextField`，而是菜单栏样板启动时没有安装 `NSApplication.mainMenu`。应用只有状态菜单，没有 macOS「编辑」菜单，因此输入框能键入文字，却没有系统提供的 Undo、Redo、Cut、Copy、Paste、Delete 和 Select All 命令；`Cmd+A`、`Cmd+C`、`Cmd+V` 在 Search 和 Keychain 输入框中都不生效。2026-08-25 加入的 `CommandClosingWindow` 只补了 `Cmd+Q`/`Cmd+W`，没有补编辑命令。
+
+152 安装标准 App、编辑、窗口主菜单，用 responder-chain selector 驱动原生编辑命令；设置窗口只保留快捷键录入期间对 `SettingsWindow.performKeyEquivalent` 的精确拦截。设置壳层改为 `NavigationSplitView + List`，内容改用系统 `GroupBox` 和语义字体；Workflow 六个阶段及 History 处理阶段改为原生 segmented `Picker`，History 记录列表改为原生 `List` 选择，凭证输入从 popover 改为原生 sheet。静态说明文字启用 `textSelection`，History 文本列移除了会与选择操作竞争的外层点击手势。
+
+安装版 152 已实测：History 搜索框 `Cmd+A` 后键入会替换原值，`Cmd+C`/`Cmd+V` 可回贴；Qwen API Key 原生 sheet 可粘贴，保存按钮随之启用，取消后不写 Keychain。菜单、侧栏、Workflow、History 和 Settings 均从 `/Applications/ChatType.app` 读回。本机安装使用既有 `me.longbiaochen.chattype` 身份与五个本地 Keychain service；仓库默认公开包身份不变。
+
+## 153 DeepSeek API 命名（2026-11-26）
+
+用户可见名称统一为 `DeepSeek API`，移除第三方服务名称和固定 host 的界面表述。现有 Keychain 条目保持不变，已保存的 key 不需要重新填写；`markpipe` 只保留为兼容内部身份字段。
+
+## 151 DeepSeek API 全流程（2026-11-26）
+
+新增 `deepSeek` 识别与 `deepSeekFlash` 润色。Workflow 的“DeepSeek API 全流程”只显式设置这两项，并恢复自动预览源；用户仍需保存配置。完整 WAV 发往固定的 DeepSeek API ASR 端点，润色文本和词表发往固定的 DeepSeek API Chat Completions 端点，模型为 `deepseek-flash`。两段共用 Account 中保存的 DeepSeek API Keychain key，不读取 ChatGPT、GLM、Qwen 或豆包凭据。
+
+DeepSeek ASR 是整文件接口，不支持流式识别，也没有 prompt 或热词请求字段；ChatType 因此不发送识别提示词，术语对齐仍在本地识别之后执行。音频上限沿用官方 8 MiB / 120 秒，超过时在发网前拒绝。失败只保留原录音与当前尝试，不自动切换服务；HTTP 408、429 和 5xx 允许用户显式 Retry。服务不可用时按真实 HTTP 状态报告，不能把 `523` 写成鉴权失败。
 
 ## 144 词条生效核验与大词库索引复用（2026-11-16）
 
@@ -55,6 +95,8 @@ When a recording did not pin a target at capture time, one-shot injection now ca
 ## 134 设置与 Workflow（2026-11-15）
 
 设置导航为 Account、Workflow、History、Settings。Account 显示所有已支持服务：ChatGPT 会话、豆包 IME 安装、Apple SpeechAnalyzer 本地预览支持、GLM/Qwen 密钥和兼容恢复入口；豆包安装绿点不是云端可用性或费用保证。GLM/Qwen 密钥在 Account 管理。Workflow 的 Recognize 与 Polish 保持独立服务选择，Align 内维护自定义短语，Correct 内维护 Replacement；其余阶段保留预览、提示音和输出控制。未添加本地终稿服务或新的数据去向。
+
+设置的可编辑文本控件使用原生 TextField／SecureField 和系统「编辑」菜单；背景容器只做视觉分组，不替换编辑控件。⌘A、⌘X、⌘C、⌘V 是 macOS 标准快捷键；在可编辑文本框内，Ctrl+A、Ctrl+X、Ctrl+C、Ctrl+V 映射到同一组原生编辑动作，不作用于非文本控件或其他应用。设置窗口、词库、History 搜索及 Text Replacement 快捷码输入须分别核验焦点、实际编辑事件和读回值。
 
 卡顿采样显示应用重新激活时，界面线程在恢复库 JSON 解码路径约占 2.7 秒。修复将使用统计、Keychain 元数据、历史读取移到后台；Account/Workflow 打开不扫描恢复库。History 使用独立只读 store，不持有录音 writer 的锁；先排序压缩 journal，再恢复最近有效记录的完整快照。记录损坏仍压住同 ID 旧索引，不回退覆盖。异步刷新合并读取期间到达的录音/凭据更新，失败保留已有数据并显示错误。关闭窗口取消结果应用，重新打开刷新。
 
@@ -285,7 +327,7 @@ History对cancelled/interrupted、已有partial标记及PCM中断检测统一请
 - 冷启动：无 Dock icon、菜单栏图标出现、不自动弹主窗口；
 - 视觉保真：菜单栏显示既有气泡声波图标而不是 `CT` 文本，并能随 Ready、Recording、Processing、Error 等状态更新；
 - 菜单栏：可以打开 Settings，关闭窗口后菜单栏仍在；
-- 命令：Settings 可用 `Cmd+Q` 退出；
+- 命令：Settings 可用 `Cmd+Q` 退出；输入框的 `Cmd+A`/`Cmd+C`/`Cmd+V` 与编辑菜单一致生效；
 - 登录：设备码在 ChatType 内显示并可一键复制；授权中禁止重复启动；成功后显示 `Ready`，重启仍保持；
 - 转写：`F5` 开始、`F5` 停止，返回非空文本；
 - 错误：Cloudflare、权限拒绝和普通鉴权失败显示不同、真实、可操作的提示；
@@ -360,7 +402,9 @@ open -n /Applications/ChatType.app
 
 ## Control panel acceptance
 
-The installed control panel has four destinations: Account, Workflow, History and Settings. Account owns service capability, installation and credential status; Workflow independently owns recognition, live-preview source, terminology alignment, polish and correction, with an inspectable six-step route. History is a fixed-screen review workspace. A route preview uses the displayed draft; Save Settings applies changes to the next recording.
+The installed control panel has four destinations in a native `NavigationSplitView`: Account, Workflow, History and Settings. Account owns service capability, installation and credential status; Workflow independently owns recognition, live-preview source, terminology alignment, polish and correction, with a six-stage native segmented picker and an inspectable route. History is a native `HSplitView` review workspace with a `List`, a segmented stage picker and copyable text columns. A route preview uses the displayed draft; Save Settings applies changes to the next recording.
+
+The app installs standard App, Edit and Window menus. Text fields must accept Undo, Redo, Cut, Copy, Paste, Delete and Select All with their standard shortcuts; a menu-bar-only launch must not be used as a reason to omit them. The shortcut recorder is the only key-equivalent interception and applies only while it is first responder.
 
 Terms hold standard spellings and names. Replacement holds explicit final-text corrections; rules run once after polish or its fallback, use literal whole-word matching for English and exact contiguous text for Chinese, and preserve code, paths and links. Identity rules additionally protect their literal text through alignment and polish. macOS input shortcuts are not imported; legacy rules migrate to target standard spellings with a 0600 original-byte backup made before decoding or writing config. To reverse that migration, restore the previous app before restoring the backup.
 

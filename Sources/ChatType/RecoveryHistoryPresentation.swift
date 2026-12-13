@@ -1,6 +1,6 @@
 import Foundation
 
-enum HistoryStagePosition: Int, CaseIterable, Sendable, Identifiable {
+enum HistoryStagePosition: Int, CaseIterable, Sendable, Identifiable, Hashable {
     case audio
     case asr
     case alignment
@@ -279,7 +279,7 @@ struct HistoryRecordPresentation: Sendable, Equatable {
         }
 
         let effectiveOutcome = selected?.outcome ?? record.outcome
-        let effectiveError = selected?.stages.error ?? record.errorMessage
+        let effectiveError = SensitiveTextRedactor.redact(selected?.stages.error ?? record.errorMessage)
         self.status = HistoryStatusPresentation.make(outcome: effectiveOutcome, error: effectiveError)
         self.stages = selected.map {
             Self.makeStages(record: record, attempt: $0, audioAvailable: audioAvailable)
@@ -302,7 +302,7 @@ struct HistoryRecordPresentation: Sendable, Equatable {
             ?? record.polishText
             ?? record.errorMessage
             ?? "未命名语音"
-        self.title = Self.collapse(summary, limit: 90)
+        self.title = Self.collapse(SensitiveTextRedactor.redact(summary) ?? summary, limit: 90)
 
         let snapshot = selected?.snapshot ?? record.snapshot
         let recognition = snapshot?.provider.title ?? "识别路线未记录"
@@ -433,6 +433,16 @@ struct HistoryRecordPresentation: Sendable, Equatable {
 
     var selectedAttemptIsDiagnostic: Bool {
         selectedAttempt?.resolvedKind != .full && selectedAttempt != nil
+    }
+
+    var finalTextForCopy: String? {
+        let candidate = selectedAttempt?.stages.finalText
+            ?? (selectedAttempt == nil ? record.polishText : nil)
+        guard let candidate,
+              !candidate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return candidate
     }
 
     static func collapse(_ text: String, limit: Int) -> String {
@@ -699,9 +709,9 @@ extension HistoryStatusPresentation {
         case "polishComplete":
             return .init(label: "仅润色完成", detail: nil, tone: .neutral)
         case "error":
-            return .init(label: "处理失败", detail: error, tone: .failure)
+            return .init(label: "处理失败", detail: SensitiveTextRedactor.redact(error), tone: .failure)
         default:
-            return .init(label: outcome, detail: error, tone: .neutral)
+            return .init(label: outcome, detail: SensitiveTextRedactor.redact(error), tone: .neutral)
         }
     }
 }
@@ -729,7 +739,7 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
 
     var displayTitle: String {
         HistoryRecordPresentation.collapse(
-            asrText ?? polishText ?? errorMessage ?? "未命名语音",
+            SensitiveTextRedactor.redact(asrText ?? polishText ?? errorMessage) ?? "未命名语音",
             limit: 110
         )
     }
@@ -746,7 +756,7 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
         appName = record.appName
         appBundleIdentifier = record.appBundleIdentifier
         outcome = record.outcome
-        errorMessage = record.errorMessage
+        errorMessage = SensitiveTextRedactor.redact(record.errorMessage)
         asrText = record.asrText
         polishText = record.polishText
         attemptCount = record.attempts?.count ?? 0
@@ -770,7 +780,8 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
         } else {
             stageStates = Array(repeating: .unavailable, count: HistoryStagePosition.allCases.count)
         }
-        let parts = Calendar.current.dateComponents(
+        let calendar = Calendar.current
+        let parts = calendar.dateComponents(
             [.year, .month, .day, .hour, .minute],
             from: timestamp
         )
@@ -783,7 +794,13 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
         let paddedDay = day < 10 ? "0\(day)" : "\(day)"
         let paddedHour = hour < 10 ? "0\(hour)" : "\(hour)"
         let paddedMinute = minute < 10 ? "0\(minute)" : "\(minute)"
+        let localizedDate = timestamp.formatted(date: .numeric, time: .shortened)
+        let abbreviatedDate = timestamp.formatted(
+            .dateTime.month(.abbreviated).day().year().hour().minute()
+        )
         let dateText = [
+            localizedDate,
+            abbreviatedDate,
             "\(year)-\(paddedMonth)-\(paddedDay) \(paddedHour):\(paddedMinute)",
             "\(year)/\(paddedMonth)/\(paddedDay)",
             "\(year)年\(month)月\(day)日",
@@ -792,7 +809,7 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
         searchableText = ([
             record.asrText,
             record.polishText,
-            record.errorMessage,
+            SensitiveTextRedactor.redact(record.errorMessage),
             record.appName,
             record.attempts?.flatMap { attempt in
                 [

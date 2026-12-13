@@ -39,7 +39,7 @@ func preflightRequiresOpenAIKeyInRecoveryMode() {
         return ChatGPTAuthSnapshot(state: .signedOut, detail: "", userEmail: nil)
     })
 
-    #expect(issues == [.missingTranscriptionAuthToken("OPENAI_API_KEY")])
+    #expect(issues == [.missingOpenAIAPIKey])
 }
 
 @Test
@@ -48,11 +48,29 @@ func compatibleAsrWithChatGPTPolishRequiresIndependentCredentials() {
     config.transcription.provider = .openAICompatible
     let signedOut = { ChatGPTAuthSnapshot(state: .signedOut, detail: "", userEmail: nil) }
     #expect(RuntimePreflight.issues(for: config, environment: [:], authSnapshotProvider: signedOut)
-        == [.chatGPTLoginRequired, .missingTranscriptionAuthToken("OPENAI_API_KEY")])
+        == [.chatGPTLoginRequired, .missingOpenAIAPIKey])
     #expect(RuntimePreflight.issues(for: config, environment: ["OPENAI_API_KEY": "test-key"],
         authSnapshotProvider: signedOut) == [.chatGPTLoginRequired])
     #expect(RuntimePreflight.issues(for: config, environment: ["OPENAI_API_KEY": "test-key"],
         authSnapshotProvider: { ChatGPTAuthSnapshot(state: .ready, detail: "", userEmail: nil) }).isEmpty)
+}
+
+@Test
+func preflightAcceptsOpenAIKeyFromAppOwnedStore() {
+    var config = legacyAccountConfig()
+    config.transcription.provider = .openAICompatible
+    config.transcription.textPolish.mode = .disabled
+
+    let issues = RuntimePreflight.issues(
+        for: config,
+        environment: [:],
+        authSnapshotProvider: {
+            ChatGPTAuthSnapshot(state: .signedOut, detail: "", userEmail: nil)
+        },
+        openAIKeyAvailable: { true }
+    )
+
+    #expect(issues.isEmpty)
 }
 
 @Test

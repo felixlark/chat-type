@@ -2,9 +2,13 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var coordinator: AppCoordinator?
+    private var applicationMenu: ApplicationMenuController?
     private let authManager = ChatGPTAuthManager()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        applicationMenu = ApplicationMenuController.install { [weak self] in
+            self?.coordinator?.showSettings()
+        }
         if AcceptanceTranscriptionDeadline.requested(arguments: ProcessInfo.processInfo.arguments) {
             let deadline = AcceptanceTranscriptionDeadline()
             coordinator = AppCoordinator(authManager: authManager, pipelineFactory: { config, auth, policy in

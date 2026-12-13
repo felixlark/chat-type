@@ -3,8 +3,50 @@
 ## Unreleased
 
 - History now loads the ten most recent metadata summaries on first open and fetches older cursor pages on demand. Full-record detail, audio, filters and search remain available across the complete local archive.
+- Capture empty native text targets only from a definite empty value or `AXPlaceholderValue` with zero characters, cross-check `AXNumberOfCharacters` when available, never use `AXTitle` as a placeholder, and fall back if a later readable selection differs from the frozen anchor. Route every captured text control through one verified native paste.
+- Re-read Accessibility security and editability capabilities immediately before the paste event; a target that becomes secure, read-only, disabled, or otherwise non-insertable during recording receives no key event and falls back to the clipboard.
+- Check clipboard ownership both before returning the copied fallback and before sending the key event; a concurrent clipboard takeover keeps the user's new clipboard contents and surfaces `clipboardChanged` without a key event.
+- Require explicit editable state or writable `AXValue` before accepting standard text controls. Keep native paste observation-only: never activate or raise the original app/window, never rewrite focus or selection, and fall back whenever the original target is not already active. The one-shot path now copies instead of sending an unobserved global Command-V when no target can be verified.
+
+## 0.7.3 (160)
+
+- Formally integrated the Text Replacement quick-add workflow from ChatType #34, including DockSwitch shortcut migration, independent shortcut registration, Wubi encoding, duplicate/collision checks, backup-first append and input-source refresh.
+- Formally integrated the OpenAI API key and OpenAI Realtime live-preview routes from the installed 0.7.2 (159) feature set into the reproducible mainline. OpenAI keys now use their own Keychain entry; legacy environment-value mistakes migrate out of config and are redacted in History.
+- Kept ChatGPT, Doubao and DeepSeek recognition routes and the existing text-polish selections unchanged. Realtime preview and final transcription remain separate requests and may be billed separately.
+- Restored standard App, Edit and Window menus so native text fields support Select All, Cut, Copy and Paste across Settings, vocabulary, History search and Text Replacement prompts. The owner's Control-key editing shortcuts also route to the same native text actions.
 - Hardened paste delivery with exact empty-composer placeholder receipts, a complete synthetic Command-V event sequence, and explicit delivered/unchanged/ambiguous outcomes. Focus loss or any other uncertainty remains ambiguous; ambiguous output is never resent or reported as pasted, while definitely unchanged output remains in the clipboard.
 - Reused the verified paste path for one-shot injection by capturing the current Accessibility text target at output time.
+
+## 0.6.0 (157)
+
+- Rebuilt the Settings type scale for legibility: 34pt page titles, 22pt section titles, 18pt row titles, 16pt body text and 15pt supporting copy, with larger controls and row heights based on the current Apple HIG and the iOS/macOS 27 design refinements.
+- Constrained the settings page to a 980pt readable column, widened the sidebar and enlarged History, Workflow and terminology content without changing their native structure.
+- Moved save actions and save status into a fixed top action bar so critical controls remain visible and follow the macOS guidance to avoid critical bottom-of-window controls.
+
+## 0.6.0 (155)
+
+- Select the newly appended History attempt after “按当前流程重跑” or Retry, so a newer successful result cannot remain hidden behind an older failed attempt.
+- Add a large “复制最终文本” action to the History text chain; it copies only the selected attempt’s accepted final text and stays disabled when that attempt has none.
+
+## 0.6.0 (154)
+
+- Corrected the credential action label so it reads “DeepSeek API Key” instead of repeating “API”.
+
+## 0.6.0 (153)
+
+- Renamed the user-facing DeepSeek route to DeepSeek API and removed third-party service naming from Settings, workflow explanations and error messages. The existing Keychain entry is retained, so the saved key does not need to be entered again.
+
+## 0.6.0 (152)
+
+- Restored the standard macOS Edit menu so text fields in the settings window support Undo, Redo, Cut, Copy, Paste, Delete and Select All with their normal keyboard shortcuts.
+- Reworked the settings shell around `NavigationSplitView`, sidebar `List`, native `GroupBox` sections and semantic system typography. The Workflow stage map and History selection controls now use native segmented `Picker` and `List` selection.
+- Replaced the transient key popover with a native credential sheet, made descriptive text selectable throughout Settings, and removed the text-column tap gesture that competed with selection.
+
+## 0.6.0 (151)
+
+- Added an explicit DeepSeek API workflow for complete-recording ASR and DeepSeek Flash text polish. Both stages use one independently stored DeepSeek API key, fixed destinations, no automatic provider switching, and no live-preview dependency.
+- Added a one-click DeepSeek API workflow selection in Workflow while preserving independent recognition and polish choices. Missing DeepSeek API credentials block applying the route.
+- Expanded the packaged credential identity and read-only compatibility report from four to five app-owned Keychain services.
 
 ## 0.6.0 (150)
 
