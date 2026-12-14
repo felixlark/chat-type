@@ -1529,7 +1529,8 @@ func indexBackfillStopsWhenProgressDoesNotAdvance() async throws {
     workspace.activate()
     await waitForHistoryCondition { !workspace.isLoadingIndex }
     #expect(workspace.indexPreparation != nil)
-    #expect(workspace.indexError == nil)
+    #expect(workspace.indexError != nil)
+    #expect(!workspace.isLoadingIndex)
     try await Task.sleep(for: .milliseconds(100))
     #expect(calls.snapshot() == 1)
 }
