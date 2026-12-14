@@ -622,12 +622,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         }
 
         let candidates = try loadHistoryCandidatesUnlocked()
-        for candidate in candidates where !candidate.unreadable {
-            unreadableJournalIDs.remove(candidate.id)
-        }
-        for candidate in candidates where candidate.unreadable {
-            unreadableJournalIDs.insert(candidate.id)
-        }
+        unreadableJournalIDs = Set(candidates.filter(\.unreadable).map(\.id))
         let start: Int
         if let cursor {
             start = candidates.firstIndex {
@@ -802,7 +797,8 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         if let historyCandidateCache,
            historyCandidateCache.audioDirectoryDate == audioDate,
            historyCandidateCache.legacyIndexDate == legacyDate,
-           historyCandidateCache.indexSignature == indexSignature {
+           historyCandidateCache.indexSignature == indexSignature,
+           !historyCandidateCache.candidates.contains(where: \.unreadable) {
             return historyCandidateCache.candidates
         }
 
@@ -868,11 +864,12 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 let modificationDate = journalEntries[id] ?? .distantPast
                 let indexedEntry = indexedTimestamps[id]
                 let entryMatchesFile = indexedEntry?.modificationDate == modificationDate
-                let entryWasRepaired = indexedEntry?.unreadable == true && entryMatchesFile == false
+                let revalidateUnreadable = indexedEntry?.unreadable == true
                 let timestamp: Date
                 let timestampSource: HistoryTimestampSource
                 let unreadable: Bool
-                if !coldIndexBuild, !entryWasRepaired, let indexedEntry, entryMatchesFile, indexedEntry.timestampIsVerified {
+                if !coldIndexBuild, !revalidateUnreadable,
+                   let indexedEntry, entryMatchesFile, indexedEntry.timestampIsVerified {
                     timestamp = indexedEntry.timestamp
                     timestampSource = .indexed
                     unreadable = indexedEntry.unreadable
@@ -886,8 +883,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                     timestampSource = journalTimestamp == nil
                         ? (legacyRecords[id] == nil ? .audioMetadata : .legacyIndex)
                         : .journal
-                    let fileUnreadable = timestampCheck.unreadable
-                    unreadable = fileUnreadable || (indexedEntry?.unreadable ?? false)
+                    unreadable = timestampCheck.unreadable
                 }
                 let effectiveModificationDate = modificationDate
                 let entry = HistoryTimestampEntry(

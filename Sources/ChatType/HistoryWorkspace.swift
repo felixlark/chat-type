@@ -71,6 +71,7 @@ final class HistoryWorkspaceModel: ObservableObject {
     private var indexGeneration = UUID()
     private var recordGeneration = UUID()
     private var countGeneration = UUID()
+    private var totalCountRevision = 0
     private var pendingRecordUpdates: [UUID: RecoveryHistorySummary] = [:]
     private var knownRecordIDs = Set<UUID>()
     private var countRefreshTask: Task<Void, Never>?
@@ -154,6 +155,7 @@ final class HistoryWorkspaceModel: ObservableObject {
         let prepare = onPrepareIndex
         let filter = filter
         let query = query
+        let countRevision = totalCountRevision
         indexTask?.cancel()
         indexWorker?.cancel()
         olderTask?.cancel()
@@ -171,7 +173,7 @@ final class HistoryWorkspaceModel: ObservableObject {
         indexTask = Task { [weak self] in
             let result = await worker.value
             guard let self, self.indexGeneration == generation else { return }
-            self.applyIndexResult(result)
+            self.applyIndexResult(result, countRevision: countRevision)
         }
     }
 
@@ -187,26 +189,30 @@ final class HistoryWorkspaceModel: ObservableObject {
         hasMore = false
     }
 
-    private func applyIndexResult(_ result: Result<RecoveryHistoryIndexPage, Error>) {
+    private func applyIndexResult(
+        _ result: Result<RecoveryHistoryIndexPage, Error>,
+        countRevision: Int
+    ) {
         isLoadingIndex = false
         switch result {
         case .success(let loaded):
             let records = mergedRecords(from: loaded.records)
             pendingRecordUpdates.removeAll()
             index = RecoveryHistoryIndex(records: records, unreadableCount: loaded.unreadableCount)
-            applyTotalCount(loaded.totalCount)
+            applyTotalCount(loaded.totalCount, revision: countRevision)
             nextCursor = loaded.nextCursor
             hasMore = loaded.hasMore
             indexError = nil
-            let selectedStillExists = records.contains { $0.id == selectedRecordID }
-            if !selectedStillExists {
+            if records.isEmpty {
+                recordTask?.cancel()
+                recordGeneration = UUID()
+                isLoadingRecord = false
                 selectedRecord = nil
                 selectedAttemptID = nil
-                selectedRecordID = records.first?.id
-                if let id = selectedRecordID { loadRecord(id: id) }
-            } else {
-                reconcileSelection()
+                selectedRecordID = nil
+                recordError = nil
             }
+            reconcileSelection()
         case .failure(let error):
             indexError = error.localizedDescription
         }
@@ -226,6 +232,7 @@ final class HistoryWorkspaceModel: ObservableObject {
         let loader = onLoadPage
         let filter = filter
         let query = query
+        let countRevision = totalCountRevision
         olderTask?.cancel()
         olderWorker?.cancel()
         olderTask = Task { [weak self] in
@@ -245,7 +252,7 @@ final class HistoryWorkspaceModel: ObservableObject {
                 self.knownRecordIDs.formUnion(appended.map(\.id))
                 let records = (self.index.records + appended).sorted { $0.timestamp > $1.timestamp }
                 self.index = RecoveryHistoryIndex(records: records, unreadableCount: loaded.unreadableCount)
-                self.applyTotalCount(loaded.totalCount)
+                self.applyTotalCount(loaded.totalCount, revision: countRevision)
                 self.nextCursor = loaded.nextCursor
                 self.hasMore = loaded.hasMore
             case .failure(let error):
@@ -354,21 +361,29 @@ final class HistoryWorkspaceModel: ObservableObject {
 
     private func mergedRecords(from loaded: [RecoveryHistorySummary]) -> [RecoveryHistorySummary] {
         var byID = Dictionary(uniqueKeysWithValues: loaded.map { ($0.id, $0) })
-        for (id, summary) in pendingRecordUpdates where matches(summary) {
-            byID[id] = summary
+        for (id, summary) in pendingRecordUpdates {
+            if matches(summary) {
+                byID[id] = summary
+            } else {
+                byID.removeValue(forKey: id)
+            }
         }
         knownRecordIDs.formUnion(byID.keys)
         return byID.values.sorted { $0.timestamp > $1.timestamp }
     }
 
-    private func applyTotalCount(_ count: Int) {
+    private func applyTotalCount(_ count: Int, revision: Int) {
+        guard revision >= totalCountRevision else { return }
         authoritativeTotalCount = count
         totalCount = count
+        totalCountRevision = revision
     }
 
     private func refreshTotalCount() {
         countGeneration = UUID()
         let generation = countGeneration
+        totalCountRevision += 1
+        let revision = totalCountRevision
         let loader = onLoadPage
         countRefreshTask?.cancel()
         countRefreshTask = Task { [weak self] in
@@ -377,7 +392,7 @@ final class HistoryWorkspaceModel: ObservableObject {
             }.value
             guard let self, self.countGeneration == generation else { return }
             if case .success(let page) = result {
-                self.applyTotalCount(page.totalCount)
+                self.applyTotalCount(page.totalCount, revision: revision)
             }
         }
     }
