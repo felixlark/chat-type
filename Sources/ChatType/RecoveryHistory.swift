@@ -430,6 +430,29 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     private var preparationEntries: [UUID: HistoryTimestampEntry]?
     private var preparationJournalIDs = Set<UUID>()
     private var legacySeedCompleted = false
+
+    private func withPatchLock<T>(_ body: () throws -> T) rethrows -> T {
+        let lockURL = historyTimestampPatchURL.deletingPathExtension().appendingPathExtension("lock")
+        if !fileManager.fileExists(atPath: lockURL.path) {
+            fileManager.createFile(atPath: lockURL.path, contents: Data(), attributes: [.posixPermissions: 0o600])
+        }
+        guard let lock = FileHandle(forWritingAtPath: lockURL.path) else { return try body() }
+        defer { try? lock.close() }
+        flock(lock.fileDescriptor, LOCK_EX)
+        defer { flock(lock.fileDescriptor, LOCK_UN) }
+        return try body()
+    }
+
+    private func synchronizePatchSequenceUnlocked() {
+        guard let data = try? Data(contentsOf: historyTimestampPatchURL),
+              let text = String(data: data, encoding: .utf8) else { return }
+        historyReadStats.indexReads += 1
+        historyReadStats.indexBytesRead += data.count
+        for line in text.split(separator: "\n") {
+            guard let patch = try? timestampIndexDecoder.decode(HistoryTimestampPatch.self, from: Data(line.utf8)) else { continue }
+            timestampPatchSequence = max(timestampPatchSequence, patch.sequence)
+        }
+    }
     private let logger = Logger(subsystem: AppIdentity.loggingSubsystem, category: "Recovery")
 
     private var unreadableJournals: Int { unreadableJournalIDs.count }
@@ -1249,12 +1272,17 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             .compactMap({ line -> HistoryTimestampPatch? in
                 try? timestampIndexDecoder.decode(HistoryTimestampPatch.self, from: Data(line.utf8))
             }) {
+            var patchByID: [UUID: HistoryTimestampPatch] = [:]
             for line in lines {
                 existingSequence = max(existingSequence, line.sequence)
-                let entry = line.entry
-                candidates[line.id] = entry
-                if entry.unreadable { unreadableByID[line.id] = entry }
-                else { unreadableByID.removeValue(forKey: line.id) }
+                if let current = patchByID[line.id], current.sequence >= line.sequence { continue }
+                patchByID[line.id] = line
+            }
+            for patch in patchByID.values {
+                let entry = patch.entry
+                candidates[patch.id] = entry
+                if entry.unreadable { unreadableByID[patch.id] = entry }
+                else { unreadableByID.removeValue(forKey: patch.id) }
             }
         }
         var revalidated: [UUID: HistoryTimestampEntry] = [:]
@@ -1300,46 +1328,39 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     }
 
     private func appendTimestampEntries(_ entries: [HistoryTimestampEntry]) {
-        if !fileManager.fileExists(atPath: historyTimestampPatchURL.path) {
-            fileManager.createFile(atPath: historyTimestampPatchURL.path, contents: Data(), attributes: [.posixPermissions: 0o600])
-        }
-        guard let handle = try? FileHandle(forWritingTo: historyTimestampPatchURL) else { return }
-        defer { try? handle.close() }
-        var prefix = Data()
-        if let offset = try? handle.seekToEnd(), offset > 0 {
-            try? handle.seek(toOffset: 0)
-            let existing = (try? handle.read(upToCount: Int(offset))) ?? Data()
+        try? withPatchLock {
+            if !fileManager.fileExists(atPath: historyTimestampPatchURL.path) {
+                fileManager.createFile(atPath: historyTimestampPatchURL.path, contents: Data(), attributes: [.posixPermissions: 0o600])
+            }
+            synchronizePatchSequenceUnlocked()
+            let tail = try? Data(contentsOf: historyTimestampPatchURL)
             historyReadStats.indexReads += 1
-            historyReadStats.indexBytesRead += existing.count
-            if let last = existing.last, last != 0x0A {
-                prefix.append(Data([0x0A]))
+            historyReadStats.indexBytesRead += tail?.count ?? 0
+            let needsNewline: Bool
+            if let last = tail?.last { needsNewline = last != 0x0A } else { needsNewline = false }
+            guard let handle = try? FileHandle(forWritingTo: historyTimestampPatchURL) else { return }
+            defer { try? handle.close() }
+            try? handle.seek(toOffset: handle.seekToEnd())
+            if needsNewline {
+                _ = try? handle.write(contentsOf: Data([0x0A]))
+                historyReadStats.indexWrites += 1
+                historyReadStats.indexBytesWritten += 1
+                historyReadStats.indexBytesNetGrowth += 1
             }
-        }
-        try? handle.seek(toOffset: handle.seekToEnd())
-        for entry in entries {
-            timestampPatchSequence += 1
-            let patch = HistoryTimestampPatch(
-                id: entry.id,
-                timestamp: entry.timestamp,
-                modificationTime: entry.modificationTime,
-                timestampIsVerified: entry.timestampIsVerified,
-                unreadable: entry.unreadable,
-                sequence: timestampPatchSequence
-            )
-            guard let data = try? timestampIndexEncoder.encode(patch) else { return }
-            if !prefix.isEmpty {
-                if (try? handle.write(contentsOf: prefix)) == nil { return }
-                prefix.removeAll()
+            for entry in entries {
+                timestampPatchSequence += 1
+                let patch = HistoryTimestampPatch(
+                    id: entry.id,
+                    timestamp: entry.timestamp,
+                    modificationTime: entry.modificationTime,
+                    timestampIsVerified: entry.timestampIsVerified,
+                    unreadable: entry.unreadable,
+                    sequence: timestampPatchSequence
+                )
+                appendPatchLocked(patch, handle: handle)
             }
-            guard (try? handle.write(contentsOf: data)) != nil,
-                  (try? handle.write(contentsOf: Data([0x0A]))) != nil else { return }
-            let bytes = data.count + 1
-            historyReadStats.indexWrites += 1
-            historyReadStats.indexBytesWritten += bytes
-            historyReadStats.indexBytesNetGrowth += bytes
+            try? Self.synchronize(historyTimestampPatchURL)
         }
-        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyTimestampPatchURL.path)
-        try? Self.synchronize(historyTimestampPatchURL)
     }
 
     private func nextTimestampPatchSequence() -> Int {
@@ -1381,31 +1402,47 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
     private func appendHistoryTimestampPatch(_ patch: HistoryTimestampPatch) {
         let started = ProcessingTiming.now()
-        var entry = patch
-        timestampPatchSequence += 1
-        entry.sequence = timestampPatchSequence
-        appendRawPatch(entry)
+        try? withPatchLock {
+            synchronizePatchSequenceUnlocked()
+            let tail = try? Data(contentsOf: historyTimestampPatchURL)
+            historyReadStats.indexReads += 1
+            historyReadStats.indexBytesRead += tail?.count ?? 0
+            if !fileManager.fileExists(atPath: historyTimestampPatchURL.path) {
+                guard fileManager.createFile(
+                    atPath: historyTimestampPatchURL.path,
+                    contents: nil,
+                    attributes: [.posixPermissions: 0o600]
+                ) else { return }
+            }
+            guard let handle = try? FileHandle(forWritingTo: historyTimestampPatchURL) else { return }
+            defer { try? handle.close() }
+            if let last = tail?.last, last != 0x0A {
+                try? handle.seek(toOffset: handle.seekToEnd())
+                if (try? handle.write(contentsOf: Data([0x0A]))) != nil {
+                    historyReadStats.indexWrites += 1
+                    historyReadStats.indexBytesWritten += 1
+                    historyReadStats.indexBytesNetGrowth += 1
+                }
+            } else {
+                try? handle.seek(toOffset: handle.seekToEnd())
+            }
+            var entry = patch
+            timestampPatchSequence += 1
+            entry.sequence = timestampPatchSequence
+            appendPatchLocked(entry, handle: handle)
+            try? Self.synchronize(historyTimestampPatchURL)
+        }
         historyReadStats.indexMilliseconds += Int(ProcessingTiming.milliseconds(since: started))
     }
 
-    private func appendRawPatch(_ patch: HistoryTimestampPatch) {
-        guard let data = try? timestampIndexEncoder.encode(patch) else { return }
-        if !fileManager.fileExists(atPath: historyTimestampPatchURL.path) {
-            guard fileManager.createFile(
-                atPath: historyTimestampPatchURL.path,
-                contents: nil,
-                attributes: [.posixPermissions: 0o600]
-            ) else { return }
-        }
-        guard let handle = try? FileHandle(forWritingTo: historyTimestampPatchURL) else { return }
-        defer { try? handle.close() }
-        try? handle.seek(toOffset: handle.seekToEnd())
-        guard (try? handle.write(contentsOf: data)) != nil,
+    private func appendPatchLocked(_ patch: HistoryTimestampPatch, handle: FileHandle) {
+        guard let data = try? timestampIndexEncoder.encode(patch),
+              (try? handle.write(contentsOf: data)) != nil,
               (try? handle.write(contentsOf: Data([0x0A]))) != nil else { return }
+        let bytes = data.count + 1
         historyReadStats.indexWrites += 1
-        historyReadStats.indexBytesWritten += data.count + 1
-        historyReadStats.indexBytesNetGrowth += data.count + 1
-        try? Self.synchronize(historyTimestampPatchURL)
+        historyReadStats.indexBytesWritten += bytes
+        historyReadStats.indexBytesNetGrowth += bytes
     }
 
     private nonisolated var timestampIndexDecoder: JSONDecoder {

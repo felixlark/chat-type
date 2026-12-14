@@ -1223,8 +1223,102 @@ func largePatchAppendMeasuresRealAndNetBytes() throws {
     let lengthAfter = try Data(contentsOf: patchURL).count
     print("MANY_PATCH_UPDATE lengthBefore=\(lengthBefore) lengthAfter=\(lengthAfter) bytesRead=\(after.indexBytesRead - before.indexBytesRead) bytesWritten=\(after.indexBytesWritten - before.indexBytesWritten) netGrowth=\(after.indexBytesNetGrowth - before.indexBytesNetGrowth)")
     #expect(lengthAfter > lengthBefore)
-    #expect(after.indexBytesRead == before.indexBytesRead)
+    #expect(after.indexBytesRead - before.indexBytesRead == lengthBefore * 2)
     #expect(after.indexBytesWritten - before.indexBytesWritten == lengthAfter - lengthBefore)
+}
+
+@Test
+func concurrentStoresAppendCompletePatchLines() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
+    defer { fixture.remove() }
+    let first = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let second = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let group = DispatchGroup()
+    for index in 0..<40 {
+        let store = index.isMultiple(of: 2) ? first : second
+        let id = UUID()
+        let source = recordingAudioURL(for: id, recoveryURL: fixture.recoveryURL)
+        group.enter()
+        DispatchQueue.global().async {
+            defer { group.leave() }
+            try? store.record(RecoveryRecordInput(
+                timestamp: Date(timeIntervalSince1970: 1_800_000_000 + Double(index)),
+                sourceAudioURL: source,
+                durationMs: 1_000,
+                asrText: "concurrent \(index)",
+                polishText: nil,
+                appName: nil,
+                appBundleIdentifier: nil,
+                outcome: "pasted",
+                errorMessage: nil
+            ))
+        }
+    }
+    group.wait()
+
+    let data = try Data(contentsOf: fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl"))
+    let lines = try #require(String(data: data, encoding: .utf8)).split(separator: "\n")
+    let uniqueIDs = Set(lines.compactMap { line in
+        (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])?["id"] as? String
+    })
+    print("CONCURRENT_PATCH lines=\(lines.count) uniqueIDs=\(uniqueIDs.count)")
+    #expect(lines.count >= 39)
+    for line in lines { #expect((try? JSONSerialization.jsonObject(with: Data(line.utf8))) != nil) }
+}
+
+@Test
+func patchTailRecoveryHandlesMissingNewlineAndPartialLine() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
+    defer { fixture.remove() }
+    let store = fixture.store
+    let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
+    let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+    let complete = HistoryProbePatch(id: fixture.sortedIDs[0], timestamp: fixture.recordTimestamp(index: 0))
+    try encoder.encode(complete).write(to: patchURL)
+    let source = recordingAudioURL(for: UUID(), recoveryURL: fixture.recoveryURL)
+    try store.record(RecoveryRecordInput(
+        timestamp: Date(timeIntervalSince1970: 1_800_000_003),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "after complete tail",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+    var text = try String(contentsOf: patchURL, encoding: .utf8)
+    let lines = text.split(separator: "\n")
+    #expect(lines.count == 2)
+    for line in lines { #expect((try? JSONSerialization.jsonObject(with: Data(line.utf8))) != nil) }
+
+    text += "{\"id\":\"partial\""
+    try text.write(to: patchURL, atomically: true, encoding: .utf8)
+    let source2 = recordingAudioURL(for: UUID(), recoveryURL: fixture.recoveryURL)
+    try store.record(RecoveryRecordInput(
+        timestamp: Date(timeIntervalSince1970: 1_800_000_004),
+        sourceAudioURL: source2,
+        durationMs: 1_000,
+        asrText: "after partial tail",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+    let repaired = try String(contentsOf: patchURL, encoding: .utf8)
+    #expect(repaired.contains("{\"id\":\"partial\"\n"))
+    let validLines = repaired.split(separator: "\n").filter { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) != nil }
+    #expect(validLines.count >= 3)
+}
+
+private struct HistoryProbePatch: Codable {
+    let id: UUID
+    let timestamp: Date
+    let modificationTime = 621_692_800.0
+    let timestampIsVerified = true
+    let unreadable = false
+    let sequence = 1
 }
 
 private func recordingAudioURL(for id: UUID, recoveryURL: URL) -> URL {
