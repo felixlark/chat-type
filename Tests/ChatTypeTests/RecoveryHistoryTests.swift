@@ -1308,6 +1308,72 @@ func backfillDoesNotReplaceNewerRecordingPatch() throws {
     #expect(try reopened.historyIndexStatus().isComplete)
 }
 
+@Test
+func compactionFailureKeepsPatchFile() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
+    defer { fixture.remove() }
+    let store = fixture.store
+    try store.prepareHistoryIndex()
+    let indexURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.json")
+    let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
+    let entries: [[String: Any]] = []
+    try JSONSerialization.data(withJSONObject: entries).write(to: indexURL, options: .atomic)
+    let patchData = Data("{\"id\":\"broken\",\"timestamp\":\"2023-11-14T22:13:20Z\",\"modificationTime\":621692800,\"timestampIsVerified\":true,\"unreadable\":false,\"sequence\":1}\n".utf8)
+    try patchData.write(to: patchURL)
+
+    let source = recordingAudioURL(for: UUID(), recoveryURL: fixture.recoveryURL)
+    try store.record(RecoveryRecordInput(
+        timestamp: Date(timeIntervalSince1970: 1_800_010_000),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "new after truncated index",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+    let patchBefore = try Data(contentsOf: patchURL)
+    try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: patchURL.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: patchURL.path) }
+
+    let status = try store.historyIndexStatus()
+    #expect(status.candidateRecordCount == 3)
+    #expect(try Data(contentsOf: patchURL) == patchBefore)
+    let page = try store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "new after truncated index")
+    #expect(page.records.first?.asrText == "new after truncated index")
+}
+
+@Test
+func lockFailureDoesNotWriteWithoutLock() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
+    defer { fixture.remove() }
+    let store = fixture.store
+    try store.prepareHistoryIndex()
+    let lockURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.lock")
+    try FileManager.default.removeItem(at: lockURL)
+    try FileManager.default.createDirectory(at: lockURL, withIntermediateDirectories: true)
+    let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
+    let baseline = Data("{\"id\":\"baseline\",\"timestamp\":\"2023-11-14T22:13:20Z\",\"modificationTime\":621692800,\"timestampIsVerified\":true,\"unreadable\":false,\"sequence\":1}\n".utf8)
+    try baseline.write(to: patchURL)
+    let before = try Data(contentsOf: patchURL)
+    let source = recordingAudioURL(for: UUID(), recoveryURL: fixture.recoveryURL)
+    try store.record(RecoveryRecordInput(
+        timestamp: Date(timeIntervalSince1970: 1_800_020_000),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "must not append without lock",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+    let after = try Data(contentsOf: patchURL)
+    #expect(!after.contains(Data("must not append without lock".utf8)))
+    #expect(after == before)
+}
+
 private final class LockedCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0

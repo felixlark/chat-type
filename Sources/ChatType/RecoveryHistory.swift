@@ -432,15 +432,29 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     private var legacySeedCompleted = false
 
     private func withPatchLock<T>(_ body: () throws -> T) rethrows -> T {
+        guard let lock = openPatchLock() else { return try body() }
+        defer { try? lock.close() }
+        guard flock(lock.fileDescriptor, LOCK_EX) == 0 else { return try body() }
+        defer { _ = flock(lock.fileDescriptor, LOCK_UN) }
+        return try body()
+    }
+
+    private func withRequiredPatchLock<T>(_ body: () throws -> T) throws -> T {
+        guard let lock = openPatchLock() else { throw CocoaError(.fileWriteNoPermission) }
+        defer { try? lock.close() }
+        guard flock(lock.fileDescriptor, LOCK_EX) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: nil)
+        }
+        defer { _ = flock(lock.fileDescriptor, LOCK_UN) }
+        return try body()
+    }
+
+    private func openPatchLock() -> FileHandle? {
         let lockURL = historyTimestampPatchURL.deletingPathExtension().appendingPathExtension("lock")
         if !fileManager.fileExists(atPath: lockURL.path) {
-            fileManager.createFile(atPath: lockURL.path, contents: Data(), attributes: [.posixPermissions: 0o600])
+            guard fileManager.createFile(atPath: lockURL.path, contents: Data(), attributes: [.posixPermissions: 0o600]) else { return nil }
         }
-        guard let lock = FileHandle(forWritingAtPath: lockURL.path) else { return try body() }
-        defer { try? lock.close() }
-        flock(lock.fileDescriptor, LOCK_EX)
-        defer { flock(lock.fileDescriptor, LOCK_UN) }
-        return try body()
+        return FileHandle(forWritingAtPath: lockURL.path)
     }
 
     struct PatchTailState {
@@ -1372,11 +1386,17 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
     private func saveHistoryTimestampIndex(_ entries: [UUID: HistoryTimestampEntry], synchronize: Bool = true) {
         let started = ProcessingTiming.now()
-        guard (try? timestampIndexEncoder.encode(Array(entries.values))) != nil else { return }
         do {
-            try withPatchLock {
+            try withRequiredPatchLock {
                 var merged = entries
-                if let patchData = try? Data(contentsOf: historyTimestampPatchURL) {
+                let patchData: Data?
+                do {
+                    patchData = fileManager.fileExists(atPath: historyTimestampPatchURL.path)
+                        ? try Data(contentsOf: historyTimestampPatchURL) : nil
+                } catch {
+                    return
+                }
+                if let patchData {
                     historyReadStats.indexReads += 1
                     historyReadStats.indexBytesRead += patchData.count
                     historyReadStats.indexDecodes += 1
@@ -1401,7 +1421,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     }
 
     private func appendTimestampEntries(_ entries: [HistoryTimestampEntry]) {
-        try? withPatchLock { appendTimestampEntriesUnlocked(entries) }
+        do { try withRequiredPatchLock { appendTimestampEntriesUnlocked(entries) } } catch { return }
     }
 
     private func appendTimestampEntriesUnlocked(_ entries: [HistoryTimestampEntry]) {
@@ -1477,7 +1497,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         }
         let signature = "\(id.uuidString)-\(modificationDate.timeIntervalSinceReferenceDate)"
         historyCandidateCache?.indexSignature.insert(signature)
-        try? withPatchLock {
+        do { try withRequiredPatchLock {
             if !fileManager.fileExists(atPath: historyTimestampIndexURL.path),
                let data = try? timestampIndexEncoder.encode([HistoryTimestampEntry]()),
                (try? data.write(to: historyTimestampIndexURL, options: .atomic)) != nil {
@@ -1487,14 +1507,12 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyTimestampIndexURL.path)
             }
             appendHistoryTimestampPatchUnlocked(patch)
-        }
+        } } catch { return }
     }
 
     private func appendHistoryTimestampPatch(_ patch: HistoryTimestampPatch) {
         let started = ProcessingTiming.now()
-        try? withPatchLock {
-            appendHistoryTimestampPatchUnlocked(patch)
-        }
+        do { try withRequiredPatchLock { appendHistoryTimestampPatchUnlocked(patch) } } catch { return }
         historyReadStats.indexMilliseconds += Int(ProcessingTiming.milliseconds(since: started))
     }
 
@@ -1530,10 +1548,10 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     }
 
     private func appendPatchLocked(_ patch: HistoryTimestampPatch, handle: FileHandle) {
-        guard let data = try? timestampIndexEncoder.encode(patch),
-              (try? handle.write(contentsOf: data)) != nil,
-              (try? handle.write(contentsOf: Data([0x0A]))) != nil else { return }
-        let bytes = data.count + 1
+        guard var data = try? timestampIndexEncoder.encode(patch) else { return }
+        data.append(0x0A)
+        guard (try? handle.write(contentsOf: data)) != nil else { return }
+        let bytes = data.count
         historyReadStats.indexWrites += 1
         historyReadStats.indexBytesWritten += bytes
         historyReadStats.indexBytesNetGrowth += bytes
