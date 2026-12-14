@@ -1280,6 +1280,34 @@ func concurrentStoresAppendCompletePatchLines() throws {
     for line in lines { #expect((try? JSONSerialization.jsonObject(with: Data(line.utf8))) != nil) }
 }
 
+@Test
+func backfillDoesNotReplaceNewerRecordingPatch() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 1)
+    defer { fixture.remove() }
+    let reader = fixture.store
+    let writer = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let id = fixture.sortedIDs[0]
+    let source = recordingAudioURL(for: id, recoveryURL: fixture.recoveryURL)
+    _ = try writer.record(RecoveryRecordInput(
+        timestamp: fixture.recordTimestamp(index: 0),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "fresh recording",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+    _ = try reader.prepareHistoryIndexBatch(urls: [fixture.journalURL(id)])
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let page = try reopened.loadHistoryPage(limit: 1, after: nil, filter: .all, query: "fresh recording")
+    let record = try #require(page.records.first)
+    #expect(record.id == id)
+    #expect(record.asrText == "fresh recording")
+    #expect(try reopened.historyIndexStatus().isComplete)
+}
+
 private final class LockedCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
