@@ -105,6 +105,7 @@ struct RecoveryHistoryReadStats: Sendable, Equatable {
 
 struct RecoveryHistoryIndexIOProbe: Sendable {
     var beforeCompaction: (@Sendable () -> Void)?
+    var afterBaseRead: (@Sendable () -> Void)?
     var compactionReadCount = 0
 }
 
@@ -1416,10 +1417,14 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 } else {
                     baseData = nil
                 }
+                if let afterBaseRead = indexIOProbe.afterBaseRead { afterBaseRead() }
 
                 let patchExists = fileManager.fileExists(atPath: historyTimestampPatchURL.path)
                 guard patchExists else {
-                    // No in-flight patches: the caller's validated set is authoritative.
+                    // The caller's snapshot may predate another instance's committed
+                    // base. Re-read under the lock and skip a changed version instead
+                    // of overwriting newer rows with stale entries.
+                    guard (try? Data(contentsOf: historyTimestampIndexURL)) == baseData else { return }
                     guard let mergedData = try? timestampIndexEncoder.encode(Array(entries.values)),
                           (try? mergedData.write(to: historyTimestampIndexURL, options: .atomic)) != nil else { return }
                     historyReadStats.indexWrites += 1

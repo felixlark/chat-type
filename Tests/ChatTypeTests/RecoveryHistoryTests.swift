@@ -1558,6 +1558,104 @@ func compactionBaseReadFailureLeavesFilesUnchanged() throws {
 }
 
 @Test
+func staleCompactionSkipsBaseChangedAfterSnapshotWithNoPatch() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
+    defer { fixture.remove() }
+    let staleWriter = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let freshWriter = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let indexURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.json")
+    let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
+    try Data("[]".utf8).write(to: indexURL, options: .atomic)
+    let addedID = UUID()
+    let addedTimestamp = Date(timeIntervalSince1970: 1_800_040_000)
+    let source = recordingAudioURL(for: addedID, recoveryURL: fixture.recoveryURL)
+    try freshWriter.record(RecoveryRecordInput(
+        timestamp: addedTimestamp,
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "stale snapshot addition",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+    let freshBase = try Data(contentsOf: indexURL)
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let freshRows = try decoder.decode([HistoryTimestampProbe].self, from: freshBase)
+    let enteredTargetPath = LockedCounter()
+    var probe = RecoveryHistoryIndexIOProbe(beforeCompaction: {
+        enteredTargetPath.increment()
+        try? freshBase.write(to: indexURL, options: .atomic)
+        try? FileManager.default.removeItem(at: patchURL)
+    })
+    staleWriter.configureIndexIOProbe(probe)
+    var staleEntry = try JSONSerialization.jsonObject(with: freshBase) as? [[String: Any]] ?? []
+    let staleID = fixture.sortedIDs[0]
+    if let position = staleEntry.firstIndex(where: { ($0["id"] as? String) == staleID.uuidString }) {
+        staleEntry[position]["modificationTime"] = 621_692_800.0
+    }
+    try JSONSerialization.data(withJSONObject: staleEntry).write(to: indexURL, options: .atomic)
+    _ = try staleWriter.prepareHistoryIndex()
+    let status = try RecoveryStore(directoryURL: fixture.recoveryURL).historyIndexStatus()
+    probe = staleWriter.indexIOProbeSnapshot()
+    #expect(enteredTargetPath.value >= 1)
+    #expect(probe.compactionReadCount >= 1)
+    #expect(status.isComplete)
+    let rows = try decoder.decode([HistoryTimestampProbe].self, from: Data(contentsOf: indexURL))
+    #expect(rows.count >= freshRows.count)
+    let added = try #require(rows.first { $0.id == addedID })
+    #expect(added.timestamp == addedTimestamp)
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    #expect(try reopened.historyIndexStatus().isComplete)
+    #expect(reopened.historyReadStatsSnapshot().indexBuildJournalFilesRead == 0)
+    let page = try reopened.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "stale snapshot addition")
+    #expect(page.records.first?.id == addedID)
+}
+
+@Test
+func failedNoPatchCompactionEntersTargetPathAndKeepsFiles() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
+    defer { fixture.remove() }
+    let store = fixture.store
+    try store.prepareHistoryIndex()
+    let indexURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.json")
+    let indexBefore = try Data(contentsOf: indexURL)
+    let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
+    let patchBefore = try? Data(contentsOf: patchURL)
+    let enteredTargetPath = LockedCounter()
+    try Data("[]".utf8).write(to: indexURL, options: .atomic)
+    let source = recordingAudioURL(for: UUID(), recoveryURL: fixture.recoveryURL)
+    try store.record(RecoveryRecordInput(
+        timestamp: Date(timeIntervalSince1970: 1_800_050_000),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "no patch target path",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+    store.configureIndexIOProbe(RecoveryHistoryIndexIOProbe(beforeCompaction: {
+        enteredTargetPath.increment()
+        try? FileManager.default.removeItem(at: patchURL)
+        try? FileManager.default.removeItem(at: indexURL)
+        try? FileManager.default.createDirectory(at: indexURL, withIntermediateDirectories: true)
+    }))
+    _ = try store.prepareHistoryIndex()
+    #expect(enteredTargetPath.value >= 1)
+    try FileManager.default.removeItem(at: indexURL)
+    try indexBefore.write(to: indexURL)
+    if let patchBefore {
+        #expect(try Data(contentsOf: patchURL) == patchBefore)
+    } else {
+        #expect((try? Data(contentsOf: patchURL)) == nil)
+    }
+}
+
+@Test
 func outOfOrderPatchSequenceKeepsLatestValidTimestamp() throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 1)
     defer { fixture.remove() }
