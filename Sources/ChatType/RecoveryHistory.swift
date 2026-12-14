@@ -99,6 +99,23 @@ struct RecoveryHistoryIndexPreparation: Sendable, Equatable {
     let journalFilesRead: Int
     let hadIndexBefore: Bool
     let usedIndex: Bool
+    var candidatesPrepared = 0
+    var pendingCandidates = 0
+    var isComplete = true
+}
+
+struct RecoveryHistoryIndexStatus: Sendable, Equatable {
+    let isComplete: Bool
+    let trustedRecordCount: Int
+    let candidateRecordCount: Int
+
+    static let complete = RecoveryHistoryIndexStatus(
+        isComplete: true,
+        trustedRecordCount: 0,
+        candidateRecordCount: 0
+    )
+
+    var pendingRecordCount: Int { max(0, candidateRecordCount - trustedRecordCount) }
 }
 
 struct RecoveryHistoryMatch: Sendable, Equatable {
@@ -257,6 +274,8 @@ protocol RecoveryRecording: Sendable {
     var directoryURL: URL { get }
     func record(_ input: RecoveryRecordInput) throws
     @discardableResult func prepareHistoryIndex() throws -> RecoveryHistoryIndexPreparation
+    func historyIndexStatus() throws -> RecoveryHistoryIndexStatus
+    @discardableResult func prepareHistoryIndex(limit: Int) throws -> RecoveryHistoryIndexPreparation
     func loadRecent(limit: Int) throws -> [RecoveryRecord]
     func loadPage(offset: Int, limit: Int) throws -> RecoveryRecordPage
     func loadHistoryIndex() throws -> RecoveryHistoryIndex
@@ -272,6 +291,12 @@ protocol RecoveryRecording: Sendable {
 extension RecoveryRecording {
     @discardableResult func prepareHistoryIndex() throws -> RecoveryHistoryIndexPreparation {
         RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
+    }
+
+    func historyIndexStatus() throws -> RecoveryHistoryIndexStatus { .complete }
+
+    @discardableResult func prepareHistoryIndex(limit: Int) throws -> RecoveryHistoryIndexPreparation {
+        try prepareHistoryIndex()
     }
 
     func loadPage(offset: Int, limit: Int) throws -> RecoveryRecordPage {
@@ -366,6 +391,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     private var historyReadStats = RecoveryHistoryReadStats()
     private var unreadableJournalIDs = Set<UUID>()
     private var historyCandidateCache: HistoryCandidateCache?
+    private var trustedHistoryTimestamps = Set<UUID>()
     private let logger = Logger(subsystem: AppIdentity.loggingSubsystem, category: "Recovery")
 
     private var unreadableJournals: Int { unreadableJournalIDs.count }
@@ -560,14 +586,44 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     }
 
     @discardableResult func prepareHistoryIndex() throws -> RecoveryHistoryIndexPreparation {
+        try prepareHistoryIndex(limit: nil as Int?)
+    }
+
+    func historyIndexStatus() throws -> RecoveryHistoryIndexStatus {
+        lock.lock(); defer { lock.unlock() }
+        let indexedTimestamps = loadHistoryTimestampIndex()
+        let journalIDs = Set(journalFileEntries().keys)
+        let legacyIDs = legacyHistoryRecordIDs()
+        let candidateIDs = journalIDs.union(legacyIDs)
+        let trusted = indexedTimestamps.filter { entry in
+            guard entry.value.timestampIsVerified else { return false }
+            if journalIDs.contains(entry.key) { return true }
+            return legacyIDs.contains(entry.key)
+        }
+        return RecoveryHistoryIndexStatus(
+            isComplete: trusted.count == candidateIDs.count,
+            trustedRecordCount: trusted.count,
+            candidateRecordCount: candidateIDs.count
+        )
+    }
+
+    @discardableResult func prepareHistoryIndex(limit: Int) throws -> RecoveryHistoryIndexPreparation {
+        try prepareHistoryIndex(limit: Optional(max(0, limit)))
+    }
+
+    private func prepareHistoryIndex(limit: Int?) throws -> RecoveryHistoryIndexPreparation {
         lock.lock(); defer { lock.unlock() }
         let hadIndexBefore = fileManager.fileExists(atPath: historyTimestampIndexURL.path)
         let before = historyReadStats.indexBuildJournalFilesRead
-        let candidates = try loadHistoryCandidatesUnlocked()
+        let candidates = try loadHistoryCandidatesUnlocked(limit: limit)
         return RecoveryHistoryIndexPreparation(
             journalFilesRead: historyReadStats.indexBuildJournalFilesRead - before,
             hadIndexBefore: hadIndexBefore,
-            usedIndex: candidates.allSatisfy { $0.timestampSource == .indexed }
+            usedIndex: candidates.allSatisfy { $0.timestampSource == .indexed },
+            candidatesPrepared: candidates.count,
+            pendingCandidates: max(0, journalFileEntries().count + legacyHistoryRecordIDs().count - trustedHistoryTimestamps.count),
+            isComplete: trustedHistoryTimestamps.count >= journalFileEntries().count
+                + legacyHistoryRecordIDs().count
         )
     }
 
@@ -779,6 +835,10 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     }
 
     private func loadHistoryCandidatesUnlocked() throws -> [HistoryCandidate] {
+        try loadHistoryCandidatesUnlocked(limit: nil)
+    }
+
+    private func loadHistoryCandidatesUnlocked(limit: Int?) throws -> [HistoryCandidate] {
         try Task.checkCancellation()
         let audioDate = try? audioDirectoryURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         let legacyIndexURL = directoryURL.appendingPathComponent("recovery-history.jsonl")
@@ -788,12 +848,12 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             includingPropertiesForKeys: [.contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ))?.filter { $0.pathExtension.lowercased() == "json" } ?? []
-        let journalEntries = Dictionary(uniqueKeysWithValues: journalURLs.compactMap { url -> (UUID, Date)? in
+        let journalEntries = journalFileEntries()
+        let indexSignature = Set(journalURLs.compactMap { url -> String? in
             guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return nil }
-            let modification = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-            return (id, modification)
+            let modification = journalEntries[id] ?? .distantPast
+            return "\(url.lastPathComponent)-\(modification.timeIntervalSinceReferenceDate)"
         })
-        let indexSignature = Set(journalEntries.map { "\($0.key.uuidString)-\($0.value.timeIntervalSinceReferenceDate)" })
         if let historyCandidateCache,
            historyCandidateCache.audioDirectoryDate == audioDate,
            historyCandidateCache.legacyIndexDate == legacyDate,
@@ -804,12 +864,8 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
         let indexedTimestamps = loadHistoryTimestampIndex()
         var updatedTimestamps = indexedTimestamps
-        let coldIndexBuild = indexedTimestamps.isEmpty && !journalEntries.isEmpty
-        for (id, entry) in updatedTimestamps where entry.unreadable && journalEntries[id] != entry.modificationDate {
-            var cleared = entry
-            cleared.unreadable = false
-            updatedTimestamps[id] = cleared
-        }
+        let trustedIDs = Set(indexedTimestamps.filter { $0.value.timestampIsVerified }.keys)
+        trustedHistoryTimestamps = trustedIDs
 
         var legacyRecords: [UUID: RecoveryRecord] = [:]
         if fileManager.fileExists(atPath: legacyIndexURL.path),
@@ -821,6 +877,23 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 legacyRecords[record.id] = record
             }
         }
+
+        for record in legacyRecords.values {
+            let id = record.id
+            if let indexedEntry = indexedTimestamps[id], indexedEntry.timestampIsVerified,
+               indexedEntry.modificationDate == .distantPast, journalEntries[id] == nil {
+                continue
+            }
+            let entry = HistoryTimestampEntry(
+                id: id,
+                timestamp: record.timestamp,
+                modificationDate: journalEntries[id] ?? .distantPast,
+                timestampIsVerified: true,
+                unreadable: false
+            )
+            if indexedTimestamps[id] != entry { updatedTimestamps[id] = entry }
+        }
+        trustedHistoryTimestamps = Set(updatedTimestamps.filter { $0.value.timestampIsVerified }.keys)
 
         var audioDates: [UUID: Date] = [:]
         if fileManager.fileExists(atPath: audioDirectoryURL.path) {
@@ -853,11 +926,22 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         }
 
         if fileManager.fileExists(atPath: journalDirectoryURL.path) {
-            let urls = try fileManager.contentsOfDirectory(
-                at: journalDirectoryURL,
-                includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey],
-                options: [.skipsHiddenFiles]
-            )
+            let urls: [URL]
+            if let limit {
+                let unverified = journalURLs.filter { url in
+                    guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return false }
+                    return !trustedIDs.contains(id)
+                }
+                urls = unverified.sorted { $0.lastPathComponent < $1.lastPathComponent }
+                    .prefix(limit)
+                    .map { $0 }
+            } else {
+                urls = try fileManager.contentsOfDirectory(
+                    at: journalDirectoryURL,
+                    includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey],
+                    options: [.skipsHiddenFiles]
+                )
+            }
             for url in urls where url.pathExtension.lowercased() == "json" {
                 try Task.checkCancellation()
                 guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
@@ -868,7 +952,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 let timestamp: Date
                 let timestampSource: HistoryTimestampSource
                 let unreadable: Bool
-                if !coldIndexBuild, !revalidateUnreadable,
+                if !revalidateUnreadable,
                    let indexedEntry, entryMatchesFile, indexedEntry.timestampIsVerified {
                     timestamp = indexedEntry.timestamp
                     timestampSource = .indexed
@@ -914,37 +998,64 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             if $0.timestamp != $1.timestamp { return $0.timestamp > $1.timestamp }
             return $0.sortID > $1.sortID
         }
-        historyCandidateCache = HistoryCandidateCache(
-            audioDirectoryDate: audioDate,
-            legacyIndexDate: legacyDate,
-            indexSignature: indexSignature,
-            candidates: candidates
-        )
+        if limit == nil {
+            historyCandidateCache = HistoryCandidateCache(
+                audioDirectoryDate: audioDate,
+                legacyIndexDate: legacyDate,
+                indexSignature: indexSignature,
+                candidates: candidates
+            )
+        }
         if updatedTimestamps != indexedTimestamps {
             saveHistoryTimestampIndex(updatedTimestamps)
         }
         return candidates
     }
 
+    private func journalFileEntries() -> [UUID: Date] {
+        guard let urls = try? fileManager.contentsOfDirectory(
+            at: journalDirectoryURL,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [:] }
+        var entries: [UUID: Date] = [:]
+        for url in urls where url.pathExtension.lowercased() == "json" {
+            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
+            entries[id] = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        }
+        return entries
+    }
+
+    private func legacyHistoryRecordIDs() -> Set<UUID> {
+        let indexURL = directoryURL.appendingPathComponent("recovery-history.jsonl")
+        guard let contents = try? String(contentsOf: indexURL, encoding: .utf8) else { return [] }
+        var ids = Set<UUID>()
+        for line in contents.split(separator: "\n") {
+            guard let data = line.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let idString = object["id"] as? String,
+                  let id = UUID(uuidString: idString) else { continue }
+            ids.insert(id)
+        }
+        return ids
+    }
+
     private func loadHistoryTimestampIndex() -> [UUID: HistoryTimestampEntry] {
         guard let data = try? Data(contentsOf: historyTimestampIndexURL),
               let entries = try? timestampIndexDecoder.decode([HistoryTimestampEntry].self, from: data) else { return [:] }
-        let knownFiles = Dictionary(uniqueKeysWithValues: (try? fileManager.contentsOfDirectory(
-            at: journalDirectoryURL,
-            includingPropertiesForKeys: [.contentModificationDateKey]
-        ))?.compactMap { url -> (UUID, Date)? in
-            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return nil }
-            let modification = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-            return (id, modification)
-        } ?? [])
-        let valid = entries.filter { entry in
-            guard let modification = knownFiles[entry.id] else { return false }
-            return entry.modificationDate == modification
+        let knownFiles = journalFileEntries()
+        let legacyIDs = legacyHistoryRecordIDs()
+        var valid: [UUID: HistoryTimestampEntry] = [:]
+        for entry in entries {
+            guard valid[entry.id] == nil else { continue }
+            let journalMatches = knownFiles[entry.id].map { $0 == entry.modificationDate } == true
+            let legacyMatches = legacyIDs.contains(entry.id) && entry.modificationDate == .distantPast
+            if journalMatches || legacyMatches { valid[entry.id] = entry }
         }
-        if valid.count != entries.count {
-            saveHistoryTimestampIndex(Dictionary(uniqueKeysWithValues: valid.map { ($0.id, $0) }))
+        if valid.count != entries.count || Set(valid.keys).count != entries.count {
+            saveHistoryTimestampIndex(valid)
         }
-        return Dictionary(uniqueKeysWithValues: valid.map { ($0.id, $0) })
+        return valid
     }
 
     private func saveHistoryTimestampIndex(_ entries: [UUID: HistoryTimestampEntry], synchronize: Bool = true) {
@@ -960,7 +1071,9 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         var entries: [UUID: HistoryTimestampEntry] = [:]
         if let data = try? Data(contentsOf: historyTimestampIndexURL),
            let stored = try? timestampIndexDecoder.decode([HistoryTimestampEntry].self, from: data) {
-            entries = Dictionary(uniqueKeysWithValues: stored.map { ($0.id, $0) })
+            for entry in stored where entries[entry.id] == nil {
+                entries[entry.id] = entry
+            }
         }
         entries[id] = HistoryTimestampEntry(
             id: id,

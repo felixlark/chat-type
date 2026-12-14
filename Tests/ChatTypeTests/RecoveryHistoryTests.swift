@@ -894,6 +894,100 @@ func firstHistoryActivationPreparesIndexOffMainActor() async throws {
 }
 
 @Test @MainActor
+func coldHistoryActivationShowsProgressThenLoadsTenWithoutBlocking() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 25)
+    defer { fixture.remove() }
+    let workspace = HistoryWorkspaceModel(
+        recoveryDirectoryURL: fixture.recoveryURL,
+        onLoadPage: { limit, cursor, filter, query in
+            try fixture.store.loadHistoryPage(limit: limit, after: cursor, filter: filter, query: query)
+        },
+        onLoadRecord: { id in try fixture.store.loadRecord(id: id) },
+        onPrepareIndex: { _ = try fixture.store.prepareHistoryIndex() },
+        onHistoryIndexStatus: { try fixture.store.historyIndexStatus() },
+        onPrepareIndexBatch: { limit in try fixture.store.prepareHistoryIndex(limit: limit) }
+    )
+    defer { workspace.cancel() }
+
+    workspace.activate()
+    await waitForHistoryCondition { workspace.indexPreparation != nil && !workspace.isLoadingIndex }
+    #expect(workspace.index.records.isEmpty)
+    let firstBatch = try #require(workspace.indexPreparation)
+    #expect(firstBatch.candidatesPrepared <= HistoryWorkspaceModel.pageSize)
+    #expect(firstBatch.pendingCandidates > 0)
+
+    #expect(workspace.indexError == nil)
+    #expect(try fixture.store.historyIndexStatus().isComplete == false)
+    var prepared = firstBatch.candidatesPrepared
+    var batches = 0
+    while !(try fixture.store.historyIndexStatus().isComplete), batches < 20 {
+        batches += 1
+        workspace.continueIndexPreparation()
+        await waitForHistoryCondition { !workspace.isLoadingIndex }
+        if let batch = workspace.indexPreparation { prepared = batch.candidatesPrepared }
+    }
+    workspace.refreshIndex()
+    await waitForHistoryCondition { workspace.index.records.count == 10 && workspace.indexPreparation == nil }
+    #expect(workspace.index.records.count == 10)
+    #expect(batches <= 3)
+    #expect(try fixture.store.historyIndexStatus().isComplete)
+    #expect(prepared > 0)
+
+    let stats = fixture.store.historyReadStatsSnapshot()
+    #expect(stats.journalFilesRead == 10)
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    _ = try reopened.prepareHistoryIndex()
+    #expect(try reopened.historyIndexStatus().isComplete)
+    #expect(reopened.historyReadStatsSnapshot().indexBuildJournalFilesRead == 0)
+}
+
+@Test
+func duplicateHistoryIndexIDsDoNotCrashAndAreRevalidated() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 3)
+    defer { fixture.remove() }
+    _ = try fixture.store.prepareHistoryIndex()
+    let store = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let duplicate = try #require(try store.historyIndexStatus().trustedRecordCount as Int?)
+    let ids = fixture.sortedIDs
+    let entries = ids.map { id in
+        [
+            "id": id.uuidString,
+            "timestamp": "2026-12-14T00:00:00Z",
+            "modificationTime": 0,
+            "timestampIsVerified": true,
+            "unreadable": false
+        ] as [String: Any]
+    }
+    let duplicated = entries + [entries[0]]
+    try JSONSerialization.data(withJSONObject: duplicated).write(
+        to: fixture.recoveryURL.appendingPathComponent("history-timestamps.json")
+    )
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let status = try reopened.historyIndexStatus()
+    #expect(status.candidateRecordCount == 3)
+    #expect(status.trustedRecordCount <= 3)
+    #expect(duplicate == 3)
+
+    let source = fixture.recoveryURL.appendingPathComponent("Audio/source.wav")
+    try FileManager.default.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("wav".utf8).write(to: source)
+    try reopened.record(RecoveryRecordInput(
+        timestamp: Date(timeIntervalSince1970: 1_700_000_100),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "new",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+    let afterAppend = try reopened.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    #expect(afterAppend.records.count == 4)
+    #expect(Set(afterAppend.records.map(\.id)).count == 4)
+}
+
+@Test @MainActor
 func liveHistoryRecordRefreshesTotalAndOlderPagesDoNotDuplicate() async throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 30)
     defer { fixture.remove() }

@@ -55,13 +55,17 @@ final class HistoryWorkspaceModel: ObservableObject {
     @Published private(set) var indexError: String?
     @Published private(set) var loadOlderError: String?
     @Published private(set) var recordError: String?
+    @Published private(set) var indexPreparation: RecoveryHistoryIndexPreparation?
 
     nonisolated static let pageSize = 10
 
     private let recoveryDirectoryURL: URL
     private let onLoadPage: @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage
     private let onPrepareIndex: @Sendable () throws -> Void
+    private let onHistoryIndexStatus: @Sendable () throws -> RecoveryHistoryIndexStatus
+    private let onPrepareIndexBatch: @Sendable (Int) throws -> RecoveryHistoryIndexPreparation
     private let onLoadRecord: @Sendable (UUID) throws -> RecoveryRecord?
+    private var indexPreparationWorker: Task<Result<RecoveryHistoryIndexPreparation?, Error>, Never>?
     private var indexWorker: Task<Result<RecoveryHistoryIndexPage, Error>, Never>?
     private var indexTask: Task<Void, Never>?
     private var olderTask: Task<Void, Never>?
@@ -83,12 +87,18 @@ final class HistoryWorkspaceModel: ObservableObject {
         recoveryDirectoryURL: URL,
         onLoadPage: @escaping @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage,
         onLoadRecord: @escaping @Sendable (UUID) throws -> RecoveryRecord?,
-        onPrepareIndex: @escaping @Sendable () throws -> Void = {}
+        onPrepareIndex: @escaping @Sendable () throws -> Void = {},
+        onHistoryIndexStatus: @escaping @Sendable () throws -> RecoveryHistoryIndexStatus = { .complete },
+        onPrepareIndexBatch: @escaping @Sendable (Int) throws -> RecoveryHistoryIndexPreparation = { _ in
+            RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
+        }
     ) {
         self.recoveryDirectoryURL = recoveryDirectoryURL
         self.onLoadPage = onLoadPage
         self.onLoadRecord = onLoadRecord
         self.onPrepareIndex = onPrepareIndex
+        self.onHistoryIndexStatus = onHistoryIndexStatus
+        self.onPrepareIndexBatch = onPrepareIndexBatch
     }
 
     var filteredRecords: [RecoveryHistorySummary] {
@@ -127,7 +137,65 @@ final class HistoryWorkspaceModel: ObservableObject {
     func activate() {
         guard !hasActivated else { return }
         hasActivated = true
-        refreshIndex()
+        startIndexPreparationIfNeeded()
+    }
+
+    private func startIndexPreparationIfNeeded() {
+        criteriaTask?.cancel()
+        indexTask?.cancel()
+        indexPreparationWorker?.cancel()
+        indexPreparationWorker = nil
+        indexWorker?.cancel()
+        indexWorker = nil
+        olderTask?.cancel()
+        olderWorker?.cancel()
+        isLoadingIndex = true
+        isLoadingOlder = false
+        indexError = nil
+        loadOlderError = nil
+        nextCursor = nil
+        hasMore = false
+        let statusLoader = onHistoryIndexStatus
+        let batchPreparer = onPrepareIndexBatch
+        let worker = Task.detached(priority: .utility) {
+            Result<RecoveryHistoryIndexPreparation?, Error> {
+                let status = try statusLoader()
+                if status.isComplete { return nil }
+                let preparation = try batchPreparer(Self.pageSize)
+                return preparation
+            }
+        }
+        indexPreparationWorker = worker
+        indexTask = Task { [weak self] in
+            let result = await worker.value
+            guard let self else { return }
+            self.applyIndexPreparation(result)
+        }
+    }
+
+    private func applyIndexPreparation(_ result: Result<RecoveryHistoryIndexPreparation?, Error>) {
+        switch result {
+        case .success(let preparation):
+            if let preparation, !preparation.isComplete {
+                indexPreparation = preparation
+                isLoadingIndex = false
+                return
+            }
+            indexPreparation = nil
+            isLoadingIndex = false
+            knownRecordIDs.removeAll()
+            pendingRecordUpdates.removeAll()
+            refreshIndex()
+        case .failure(let error):
+            indexPreparation = nil
+            isLoadingIndex = false
+            indexError = error.localizedDescription
+        }
+    }
+
+    func continueIndexPreparation() {
+        guard !isLoadingIndex else { return }
+        startIndexPreparationIfNeeded()
     }
 
     func setFilter(_ value: HistoryFilter) {
@@ -158,6 +226,8 @@ final class HistoryWorkspaceModel: ObservableObject {
         let countRevision = totalCountRevision
         indexTask?.cancel()
         indexWorker?.cancel()
+        indexPreparationWorker?.cancel()
+        indexPreparationWorker = nil
         olderTask?.cancel()
         olderWorker?.cancel()
         olderWorker = nil
@@ -220,6 +290,7 @@ final class HistoryWorkspaceModel: ObservableObject {
 
     func refreshIndex() {
         criteriaTask?.cancel()
+        indexPreparation = nil
         prepareForNewIndexLoad()
         loadIndex(generation: indexGeneration)
     }
@@ -402,6 +473,8 @@ final class HistoryWorkspaceModel: ObservableObject {
         recordGeneration = UUID()
         indexWorker?.cancel()
         indexWorker = nil
+        indexPreparationWorker?.cancel()
+        indexPreparationWorker = nil
         olderWorker?.cancel()
         olderWorker = nil
         indexTask?.cancel()
@@ -542,6 +615,21 @@ struct HistoryWorkspaceView: View {
 
             if let error = model.indexError {
                 HistoryEmptyState(title: "History 读取失败", symbol: "exclamationmark.triangle", detail: error)
+            } else if let preparation = model.indexPreparation {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在补建历史时间索引")
+                        .font(.system(size: 15, weight: .medium))
+                    Text("已确认 \(preparation.candidatesPrepared) 条，待确认 \(preparation.pendingCandidates) 条；完成后只显示准确的最新十条。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("继续补建") { model.continueIndexPreparation() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.index.records.isEmpty && model.isLoadingIndex {
                 ProgressView("正在读取语音记录…")
                     .controlSize(.small)
