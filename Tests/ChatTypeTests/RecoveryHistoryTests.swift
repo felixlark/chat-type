@@ -1293,7 +1293,9 @@ func concurrentStoresAppendCompletePatchLines() throws {
     ).compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
     print("CONCURRENT_PATCH lines=\(lines.count) uniqueIDs=\(uniqueIDs.count)")
     #expect(journalIDs.isSuperset(of: generatedIDs))
-    #expect(lines.count >= 39)
+    #expect(journalIDs.isSuperset(of: Set(generatedIDs)))
+    #expect(lines.count == 40)
+    #expect(uniqueIDs == Set(generatedIDs.map(\.uuidString)))
     for line in lines { #expect((try? JSONSerialization.jsonObject(with: Data(line.utf8))) != nil) }
 }
 
@@ -1351,14 +1353,134 @@ func compactionFailureKeepsPatchFile() throws {
         errorMessage: nil
     ))
     let patchBefore = try Data(contentsOf: patchURL)
-    try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: patchURL.path)
-    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: patchURL.path) }
+    try FileManager.default.removeItem(at: patchURL)
+    try FileManager.default.createDirectory(at: patchURL, withIntermediateDirectories: true)
 
     let status = try store.historyIndexStatus()
     #expect(status.candidateRecordCount == 3)
-    #expect(try Data(contentsOf: patchURL) == patchBefore)
+    #expect((try? Data(contentsOf: patchURL)) == nil)
+    #expect(store.indexIOProbeSnapshot().compactionReadCount == 0)
     let page = try store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "new after truncated index")
     #expect(page.records.first?.asrText == "new after truncated index")
+    try FileManager.default.removeItem(at: patchURL)
+    try patchBefore.write(to: patchURL)
+}
+
+@Test
+func batchPreparationRequiresLockAndCanResume() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
+    defer { fixture.remove() }
+    let store = fixture.store
+    let lockURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.lock")
+    if FileManager.default.fileExists(atPath: lockURL.path) {
+        try FileManager.default.removeItem(at: lockURL)
+    }
+    try FileManager.default.createDirectory(at: lockURL, withIntermediateDirectories: true)
+    let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
+    let before = try? Data(contentsOf: patchURL)
+    let urls = fixture.sortedIDs.map { fixture.journalURL($0) }
+
+    #expect(throws: (any Error).self) {
+        try store.prepareHistoryIndexBatch(urls: urls)
+    }
+    #expect((try? Data(contentsOf: patchURL)) == before)
+    #expect(try store.historyIndexStatus().trustedRecordCount == 0)
+
+    try FileManager.default.removeItem(at: lockURL)
+    if FileManager.default.fileExists(atPath: lockURL.path) {
+        try FileManager.default.removeItem(at: lockURL)
+    }
+    let resumed = try store.prepareHistoryIndexBatch(urls: urls)
+    #expect(resumed.trustedIDs == Set(fixture.sortedIDs))
+    #expect(try store.historyIndexStatus().isComplete)
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    #expect(try reopened.historyIndexStatus().isComplete)
+}
+
+@Test
+func compactionMergesConcurrentWriteAndPreservesNewerSequence() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
+    defer { fixture.remove() }
+    let reader = fixture.store
+    let indexURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.json")
+    try Data("[]".utf8).write(to: indexURL, options: .atomic)
+    func patchData(id: UUID, timestamp: Date, modification: Date, sequence: Int) -> Data {
+        let object: [String: Any] = [
+            "id": id.uuidString,
+            "timestamp": ISO8601DateFormatter().string(from: timestamp),
+            "modificationTime": modification.timeIntervalSinceReferenceDate,
+            "timestampIsVerified": true,
+            "unreadable": false,
+            "sequence": sequence
+        ]
+        return (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
+    }
+    let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
+    let journalModification = Date(timeIntervalSince1970: 1_600_000_000)
+    let earlierID = fixture.sortedIDs[0]
+    let laterID = fixture.sortedIDs[1]
+    let jsonDecoder = JSONDecoder()
+    let shiftedBase = try JSONSerialization.data(withJSONObject: [[
+        "id": earlierID.uuidString,
+        "timestamp": ISO8601DateFormatter().string(from: fixture.recordTimestamp(index: 1)),
+        "modificationTime": journalModification.timeIntervalSinceReferenceDate,
+        "timestampIsVerified": true,
+        "unreadable": false
+    ]])
+
+    jsonDecoder.dateDecodingStrategy = .iso8601
+    let patchLines = [
+        patchData(id: earlierID, timestamp: fixture.recordTimestamp(index: 0), modification: journalModification, sequence: 9),
+        patchData(id: laterID, timestamp: fixture.recordTimestamp(index: 1), modification: journalModification, sequence: 8)
+    ]
+    func writePatchLines(_ lines: [Data]) throws {
+        let data = lines.reduce(Data()) { $0 + $1 + Data([0x0A]) }
+        try data.write(to: patchURL, options: .atomic)
+    }
+    try writePatchLines(patchLines)
+
+    let duplicatedID = fixture.sortedIDs[0]
+    let staleNewer = patchData(id: duplicatedID, timestamp: fixture.recordTimestamp(index: 1),
+                               modification: journalModification, sequence: 9)
+    let freshOlder = patchData(id: duplicatedID, timestamp: fixture.recordTimestamp(index: 0),
+                               modification: journalModification, sequence: 10)
+    var capturedProbe: RecoveryHistoryIndexIOProbe?
+    capturedProbe = RecoveryHistoryIndexIOProbe(beforeCompaction: {
+        try? shiftedBase.write(to: indexURL, options: .atomic)
+        var updatedLines = patchLines
+        updatedLines.append(contentsOf: [staleNewer, freshOlder])
+        let data = updatedLines.reduce(Data()) { $0 + $1 + Data([0x0A]) }
+        try? data.write(to: patchURL, options: .atomic)
+    })
+    reader.configureIndexIOProbe(capturedProbe!)
+    let status = try reader.historyIndexStatus()
+    #expect(capturedProbe?.compactionReadCount == 0)
+    #expect(status.isComplete)
+    #expect(try !Data(contentsOf: patchURL).isEmpty)
+
+    reader.configureIndexIOProbe(RecoveryHistoryIndexIOProbe())
+    let mergedBase = try jsonDecoder.decode([HistoryTimestampProbe].self, from: Data(contentsOf: indexURL))
+    let mergedRows = try String(contentsOf: patchURL, encoding: .utf8)
+        .split(separator: "\n")
+        .compactMap { try? jsonDecoder.decode(HistoryTimestampPatchProbe.self, from: Data($0.utf8)) }
+    let rowsByID = Dictionary(grouping: mergedBase + mergedRows.map(\.entry), by: \.id)
+    let duplicateRows = try #require(rowsByID[earlierID])
+    #expect(duplicateRows.count == 1)
+    #expect(duplicateRows.first?.timestamp == fixture.recordTimestamp(index: 0))
+
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let reopenedStatus = try reopened.historyIndexStatus()
+    #expect(reopenedStatus.isComplete)
+    let statusAfterReload = try reopened.historyIndexStatus()
+    #expect(statusAfterReload.trustedIDs == Set(fixture.sortedIDs))
+    let patchLinesAfterReopen = try String(contentsOf: patchURL, encoding: .utf8)
+        .split(separator: "\n")
+        .compactMap { try? jsonDecoder.decode(HistoryTimestampPatchProbe.self, from: Data($0.utf8)) }
+    let reopenedByID = Dictionary(grouping: patchLinesAfterReopen, by: \.id)
+    let reopenedDuplicateRows = try #require(reopenedByID[earlierID])
+    let newestDuplicate = try #require(reopenedDuplicateRows.max { $0.sequence < $1.sequence })
+    #expect(reopenedDuplicateRows.count == 1)
+    #expect(newestDuplicate.timestamp == fixture.recordTimestamp(index: 0))
 }
 
 @Test
@@ -1594,6 +1716,33 @@ private struct HistoryProbePatch: Codable {
     let timestampIsVerified: Bool
     let unreadable: Bool
     let sequence: Int
+}
+
+private struct HistoryTimestampProbe: Codable {
+    let id: UUID
+    let timestamp: Date
+    let modificationTime: Double
+    var timestampIsVerified: Bool = true
+    var unreadable: Bool = false
+}
+
+private struct HistoryTimestampPatchProbe: Codable {
+    let id: UUID
+    let timestamp: Date
+    let modificationTime: Double
+    var timestampIsVerified: Bool = true
+    var unreadable: Bool = false
+    let sequence: Int
+
+    var entry: HistoryTimestampProbe {
+        HistoryTimestampProbe(
+            id: id,
+            timestamp: timestamp,
+            modificationTime: modificationTime,
+            timestampIsVerified: timestampIsVerified,
+            unreadable: unreadable
+        )
+    }
 }
 
 private func recordingAudioURL(for id: UUID, recoveryURL: URL) -> URL {

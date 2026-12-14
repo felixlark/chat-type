@@ -103,6 +103,11 @@ struct RecoveryHistoryReadStats: Sendable, Equatable {
     var indexBytesNetGrowth = 0
 }
 
+struct RecoveryHistoryIndexIOProbe: Sendable {
+    var beforeCompaction: (@Sendable () -> Void)?
+    var compactionReadCount = 0
+}
+
 struct RecoveryHistoryIndexPreparation: Sendable, Equatable {
     var journalFilesRead: Int
     var hadIndexBefore: Bool
@@ -430,14 +435,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     private var preparationEntries: [UUID: HistoryTimestampEntry]?
     private var preparationJournalIDs = Set<UUID>()
     private var legacySeedCompleted = false
-
-    private func withPatchLock<T>(_ body: () throws -> T) rethrows -> T {
-        guard let lock = openPatchLock() else { return try body() }
-        defer { try? lock.close() }
-        guard flock(lock.fileDescriptor, LOCK_EX) == 0 else { return try body() }
-        defer { _ = flock(lock.fileDescriptor, LOCK_UN) }
-        return try body()
-    }
+    private var indexIOProbe = RecoveryHistoryIndexIOProbe()
 
     private func withRequiredPatchLock<T>(_ body: () throws -> T) throws -> T {
         guard let lock = openPatchLock() else { throw CocoaError(.fileWriteNoPermission) }
@@ -454,7 +452,9 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         if !fileManager.fileExists(atPath: lockURL.path) {
             guard fileManager.createFile(atPath: lockURL.path, contents: Data(), attributes: [.posixPermissions: 0o600]) else { return nil }
         }
-        return FileHandle(forWritingAtPath: lockURL.path)
+        guard let handle = try? FileHandle(forUpdating: lockURL),
+              (try? handle.seekToEnd()) != nil else { return nil }
+        return handle
     }
 
     struct PatchTailState {
@@ -508,6 +508,17 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             timestampPatchSequence = max(timestampPatchSequence, sequence)
         }
     }
+
+    func configureIndexIOProbe(_ probe: RecoveryHistoryIndexIOProbe) {
+        lock.lock(); defer { lock.unlock() }
+        indexIOProbe = probe
+    }
+
+    func indexIOProbeSnapshot() -> RecoveryHistoryIndexIOProbe {
+        lock.lock(); defer { lock.unlock() }
+        return indexIOProbe
+    }
+
     private let logger = Logger(subsystem: AppIdentity.loggingSubsystem, category: "Recovery")
 
     private var unreadableJournals: Int { unreadableJournalIDs.count }
@@ -775,7 +786,6 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         var trustedIDs = Set(preparationEntries?.filter {
             $0.value.timestampIsVerified || $0.value.unreadable
         }.map(\.key) ?? [])
-        let requestedIDs = Set(urls.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
         var legacyIDs: Set<UUID> = []
         var seed: [HistoryTimestampEntry] = []
         let needsLegacySeed = !legacySeedCompleted
@@ -841,8 +851,8 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         var updated = preparationEntries ?? loadHistoryTimestampIndex()
         preparationEntries = updated
         var accepted: [HistoryTimestampEntry] = []
-        var batchEntries: [HistoryTimestampEntry] = []
-        try withPatchLock {
+        var returnedEntries: [HistoryTimestampEntry] = []
+        try withRequiredPatchLock {
         for url in urls {
             try Task.checkCancellation()
             if isCancelled() { throw CancellationError() }
@@ -871,6 +881,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             accepted.append(entry)
         }
         let batchEntries = accepted
+        returnedEntries = batchEntries
         if !batchEntries.isEmpty {
             let stillCurrent = batchEntries.filter { entry in
                 guard let url = urls.first(where: { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) == entry.id }) else { return false }
@@ -886,7 +897,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         }
         }
         trustedHistoryTimestamps = Set(updated.filter { $0.value.timestampIsVerified }.keys)
-        return batchEntries
+        return returnedEntries
     }
 
     private func historyIndexStatusPreparation() throws -> RecoveryHistoryIndexPreparation {
@@ -1386,35 +1397,95 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         do {
             try withRequiredPatchLock {
                 var merged = entries
-                let patchData: Data?
-                do {
-                    patchData = fileManager.fileExists(atPath: historyTimestampPatchURL.path)
-                        ? try Data(contentsOf: historyTimestampPatchURL) : nil
-                } catch {
-                    return
-                }
-                if let patchData {
-                    historyReadStats.indexReads += 1
-                    historyReadStats.indexBytesRead += patchData.count
-                    historyReadStats.indexDecodes += 1
-                    for line in String(data: patchData, encoding: .utf8)?.split(separator: "\n") ?? [] {
-                        guard let patch = try? timestampIndexDecoder.decode(HistoryTimestampPatch.self, from: Data(line.utf8)) else { continue }
-                        timestampPatchSequence = max(timestampPatchSequence, patch.sequence)
-                        if merged[patch.id] != patch.entry { merged[patch.id] = patch.entry }
+                var committed = false
+                var patchWasReadable = false
+                var retries = 0
+                while retries < 8 {
+                    retries += 1
+                    patchWasReadable = !fileManager.fileExists(atPath: historyTimestampPatchURL.path)
+                        || (try? historyTimestampPatchURL.checkResourceIsReachable()) == true
+                    guard patchWasReadable else { break }
+                    if let beforeCompaction = indexIOProbe.beforeCompaction {
+                        indexIOProbe.compactionReadCount += 1
+                        beforeCompaction()
                     }
+                    let freshBase = (try? Data(contentsOf: historyTimestampIndexURL))
+                        .flatMap { try? timestampIndexDecoder.decode([HistoryTimestampEntry].self, from: $0) } ?? []
+                    merged = Self.mergeValidatedTimestampEntries(freshBase, into: merged)
+                    let patchData: Data?
+                    do {
+                        patchData = fileManager.fileExists(atPath: historyTimestampPatchURL.path)
+                            ? try Data(contentsOf: historyTimestampPatchURL) : nil
+                    } catch {
+                        break
+                    }
+                    if let patchData {
+                        historyReadStats.indexReads += 1
+                        historyReadStats.indexBytesRead += patchData.count
+                        historyReadStats.indexDecodes += 1
+                        var patchByID: [UUID: HistoryTimestampPatch] = [:]
+                        for line in String(data: patchData, encoding: .utf8)?.split(separator: "\n") ?? [] {
+                            guard let patch = try? timestampIndexDecoder.decode(HistoryTimestampPatch.self, from: Data(line.utf8)) else { continue }
+                            timestampPatchSequence = max(timestampPatchSequence, patch.sequence)
+                            if let current = patchByID[patch.id], current.sequence >= patch.sequence { continue }
+                            patchByID[patch.id] = patch
+                        }
+                        for patch in patchByID.values {
+                            if merged[patch.id] != patch.entry { merged[patch.id] = patch.entry }
+                        }
+                    }
+                    let currentPatch = try? Data(contentsOf: historyTimestampPatchURL)
+                guard currentPatch == patchData else {
+                    guard retries < 8, let beforeCompaction = indexIOProbe.beforeCompaction else { break }
+                    indexIOProbe.compactionReadCount += 1
+                    beforeCompaction()
+                    continue
                 }
+                    committed = true
+                    break
+                }
+                guard committed else { return }
                 guard let mergedData = try? timestampIndexEncoder.encode(Array(merged.values)),
                       (try? mergedData.write(to: historyTimestampIndexURL, options: .atomic)) != nil else { return }
                 historyReadStats.indexWrites += 1
                 historyReadStats.indexBytesWritten += mergedData.count
                 try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyTimestampIndexURL.path)
                 if synchronize { try? Self.synchronize(historyTimestampIndexURL) }
-                try? fileManager.removeItem(at: historyTimestampPatchURL)
+                if patchWasReadable { try? fileManager.removeItem(at: historyTimestampPatchURL) }
             }
         } catch {
             return
         }
         historyReadStats.indexMilliseconds += Int(ProcessingTiming.milliseconds(since: started))
+    }
+
+    private static func mergeValidatedTimestampEntries(
+        _ fresh: [HistoryTimestampEntry],
+        into existing: [UUID: HistoryTimestampEntry]
+    ) -> [UUID: HistoryTimestampEntry] {
+        var merged = existing
+        var freshByID: [UUID: HistoryTimestampEntry] = [:]
+        for entry in fresh {
+            if let current = freshByID[entry.id], current.timestampIsVerified && !entry.timestampIsVerified { continue }
+            freshByID[entry.id] = entry
+        }
+        for (id, entry) in freshByID {
+            guard let current = merged[id] else {
+                merged[id] = entry
+                continue
+            }
+            if entry.modificationDate > current.modificationDate {
+                merged[id] = entry
+            } else if entry.modificationDate == current.modificationDate,
+                      entry.timestampIsVerified && !current.timestampIsVerified {
+                merged[id] = entry
+            } else if entry.modificationDate == current.modificationDate,
+                      entry.timestamp != current.timestamp,
+                      entry.timestamp > current.timestamp {
+                merged[id] = entry
+            }
+        }
+        return merged
     }
 
     private func appendTimestampEntries(_ entries: [HistoryTimestampEntry]) {
