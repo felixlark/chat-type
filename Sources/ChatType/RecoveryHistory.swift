@@ -1082,7 +1082,14 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
     private func indexHistoryTimestamp(id: UUID, timestamp: Date) {
         let url = journalDirectoryURL.appendingPathComponent("\(id.uuidString).json")
-        let modificationDate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
+        let modificationDate = indexedModificationDate(for: url)
+        let desired = HistoryTimestampEntry(
+            id: id,
+            timestamp: timestamp,
+            modificationDate: modificationDate,
+            timestampIsVerified: true,
+            unreadable: false
+        )
         var entries: [UUID: HistoryTimestampEntry] = [:]
         if let data = try? Data(contentsOf: historyTimestampIndexURL),
            let stored = try? timestampIndexDecoder.decode([HistoryTimestampEntry].self, from: data) {
@@ -1097,16 +1104,23 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 entries[entry.id] = entry
             }
         }
-        entries[id] = HistoryTimestampEntry(
-            id: id,
-            timestamp: timestamp,
-            modificationDate: modificationDate,
-            timestampIsVerified: true,
-            unreadable: false
-        )
-        saveHistoryTimestampIndex(entries, synchronize: false)
+        let needsSave = entries[id] != desired
+        if needsSave {
+            entries[id] = desired
+            saveHistoryTimestampIndex(entries, synchronize: false)
+        }
         unreadableJournalIDs.remove(id)
-        historyCandidateCache = nil
+        if needsSave { historyCandidateCache = nil }
+    }
+
+    private func indexedModificationDate(for url: URL) -> Date {
+        guard let data = try? Data(contentsOf: historyTimestampIndexURL),
+              let entries = try? timestampIndexDecoder.decode([HistoryTimestampEntry].self, from: data),
+              let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
+              let entry = entries.first(where: { $0.id == id }) else {
+            return (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        }
+        return entry.modificationDate
     }
 
     private nonisolated var timestampIndexDecoder: JSONDecoder {

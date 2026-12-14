@@ -847,6 +847,47 @@ func recordedHistoryTimestampsAreTrustedOnNextOpen() throws {
     #expect(preparation.usedIndex == true)
 }
 
+@Test
+func repeatedRecordUpdatesDoNotRewriteUnchangedTimestampIndex() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 3)
+    defer { fixture.remove() }
+    try fixture.store.prepareHistoryIndex()
+    let indexURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.json")
+    let before = try Data(contentsOf: indexURL)
+    let id = try #require(fixture.sortedIDs.first)
+    let journalURL = fixture.journalURL(id)
+    let originalModification = (try? Data(contentsOf: indexURL))
+        .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }?
+        .first { ($0["id"] as? String) == id.uuidString }?["modificationTime"] as? Double ?? 0
+    let writer = RecoveryStore(directoryURL: fixture.recoveryURL)
+
+    let audioDirectory = fixture.recoveryURL.appendingPathComponent("Audio", isDirectory: true)
+    try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+    let source = audioDirectory.appendingPathComponent("\(id.uuidString).wav")
+    try Data("wav".utf8).write(to: source)
+    if originalModification != 0 {
+        try? FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceReferenceDate: originalModification)],
+            ofItemAtPath: journalURL.path
+        )
+    }
+    try writer.record(RecoveryRecordInput(
+        timestamp: fixture.recordTimestamp(index: 0),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "synthetic asr",
+        polishText: "updated while preserving recording time",
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+
+    #expect(try Data(contentsOf: indexURL) == before)
+    let page = try writer.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    #expect(page.records.first(where: { $0.id == id })?.timestamp == fixture.recordTimestamp(index: 0))
+}
+
 @Test @MainActor
 func firstHistoryActivationPreparesIndexOffMainActor() async throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 2_005)
