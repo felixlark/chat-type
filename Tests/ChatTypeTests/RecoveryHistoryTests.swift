@@ -1128,6 +1128,105 @@ func largeArchiveRecordingUpdatesAvoidFullIndexScans() throws {
     #expect(repaired.journalFilesRead == 1)
 }
 
+@Test @MainActor
+func recordingAfterPatchOnlyReopenKeepsPreparedIndex() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 12)
+    defer { fixture.remove() }
+    try fixture.store.prepareHistoryIndex()
+    #expect(try fixture.store.historyIndexStatus().isComplete)
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let recordedID = UUID()
+    let source = recordingAudioURL(for: recordedID, recoveryURL: fixture.recoveryURL)
+    try fixture.store.prepareHistoryIndex()
+    try reopened.record(RecoveryRecordInput(
+        timestamp: Date(timeIntervalSince1970: 1_800_000_000),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "fresh recording",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+    #expect(try reopened.historyIndexStatus().isComplete)
+    let page = try reopened.loadHistoryPage(limit: 20, after: nil, filter: .all, query: "")
+    #expect(page.records.count == 12 || page.records.count == 13)
+    if page.records.count == 13 { #expect(page.records.first?.id == recordedID) }
+}
+
+@Test @MainActor
+func recordingDuringAndAfterCancelledBackfillPreservesProgress() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 25)
+    defer { fixture.remove() }
+    let workspace = makeProductionHistoryWorkspace(store: fixture.store, recoveryURL: fixture.recoveryURL)
+    defer { workspace.cancel() }
+    workspace.activate()
+    await waitForHistoryCondition { workspace.indexPreparation != nil }
+
+    let source = recordingAudioURL(for: UUID(), recoveryURL: fixture.recoveryURL)
+    try fixture.store.record(RecoveryRecordInput(
+        timestamp: Date(timeIntervalSince1970: 1_800_000_001),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "during backfill",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+    workspace.cancel()
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    #expect(try reopened.historyIndexStatus().trustedRecordCount >= 1)
+    try reopened.prepareHistoryIndex()
+    #expect(try reopened.historyIndexStatus().isComplete)
+    let page = try reopened.loadHistoryPage(limit: 30, after: nil, filter: .all, query: "")
+    #expect(page.records.count == 26)
+}
+
+@Test
+func largePatchAppendMeasuresRealAndNetBytes() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2_005)
+    defer { fixture.remove() }
+    let store = fixture.store
+    for id in fixture.sortedIDs {
+        let source = recordingAudioURL(for: id, recoveryURL: fixture.recoveryURL)
+        try store.record(RecoveryRecordInput(
+            timestamp: fixture.recordTimestamp(index: fixture.sortedIDs.firstIndex(of: id) ?? 0),
+            sourceAudioURL: source,
+            durationMs: 1_000,
+            asrText: "synthetic \(id)",
+            polishText: nil,
+            appName: nil,
+            appBundleIdentifier: nil,
+            outcome: "pasted",
+            errorMessage: nil
+        ))
+    }
+    let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
+    let lengthBefore = try Data(contentsOf: patchURL).count
+    let before = store.historyReadStatsSnapshot()
+    let source = recordingAudioURL(for: UUID(), recoveryURL: fixture.recoveryURL)
+    try store.record(RecoveryRecordInput(
+        timestamp: Date(timeIntervalSince1970: 1_800_000_002),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "after many patches",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+    let after = store.historyReadStatsSnapshot()
+    let lengthAfter = try Data(contentsOf: patchURL).count
+    print("MANY_PATCH_UPDATE lengthBefore=\(lengthBefore) lengthAfter=\(lengthAfter) bytesRead=\(after.indexBytesRead - before.indexBytesRead) bytesWritten=\(after.indexBytesWritten - before.indexBytesWritten) netGrowth=\(after.indexBytesNetGrowth - before.indexBytesNetGrowth)")
+    #expect(lengthAfter > lengthBefore)
+    #expect(after.indexBytesRead == before.indexBytesRead)
+    #expect(after.indexBytesWritten - before.indexBytesWritten == lengthAfter - lengthBefore)
+}
+
 private func recordingAudioURL(for id: UUID, recoveryURL: URL) -> URL {
     let directory = recoveryURL.appendingPathComponent("Audio", isDirectory: true)
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1205,10 +1304,14 @@ func coldHistoryActivationAutomaticallyCompletesIndexAndLoadsTen() async throws 
     workspace.activate()
     await waitForHistoryCondition(attempts: 12_000) { workspace.indexPreparation != nil || workspace.index.records.count > 0 }
     let firstFeedbackMs = Int(Date().timeIntervalSince(started) * 1_000)
+    let firstStats = fixture.store.historyReadStatsSnapshot()
+    print("COLD_2005_PHASE1 firstFeedbackMs=\(firstFeedbackMs) scans=\(firstStats.journalDirectoryScans) indexBytesWritten=\(firstStats.indexBytesWritten)")
     await waitForHistoryCondition(attempts: 12_000) {
         workspace.index.records.count == 10 && workspace.indexPreparation == nil
     }
     let tenRecordsMs = Int(Date().timeIntervalSince(started) * 1_000)
+    let tenStats = fixture.store.historyReadStatsSnapshot()
+    print("COLD_2005_PHASE2 tenRecordsMs=\(tenRecordsMs) scans=\(tenStats.journalDirectoryScans) indexBytesWritten=\(tenStats.indexBytesWritten)")
     print("COLD_2005_TIMING firstFeedbackMs=\(firstFeedbackMs) tenRecordsMs=\(tenRecordsMs)")
     #expect(workspace.index.records.count == 10)
     #expect(workspace.indexPreparation == nil)
