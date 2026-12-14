@@ -909,6 +909,67 @@ func timestampPatchSurvivesIncrementalBatchesAndSwappedOrder() throws {
 }
 
 @Test
+func productionHistoryConstructionWiresURLBatchPreparer() throws {
+    let sources = [
+        "AppCoordinator.swift",
+        "PreferencesView.swift",
+        "PreferencesWindowController.swift",
+        "HistoryWorkspace.swift"
+    ]
+    for name in sources {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/ChatType/\(name)")
+        let source = try String(contentsOf: url, encoding: .utf8)
+        if name == "AppCoordinator.swift" {
+            #expect(source.contains("onPrepareHistoryIndexURLs"))
+            #expect(source.contains("prepareHistoryIndexBatch(urls: urls"))
+        } else if name == "HistoryWorkspace.swift" {
+            #expect(source.contains("onPrepareIndexURLs"))
+            #expect(source.contains("urlBatchPreparer(slice)"))
+        } else {
+            #expect(source.contains("onPrepareHistoryIndexURLs"))
+        }
+    }
+}
+
+
+@Test @MainActor
+func corruptJournalDoesNotBlockBackfillAndCanBeRepaired() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 12)
+    defer { fixture.remove() }
+    let damagedID = fixture.sortedIDs[5]
+    try Data("{".utf8).write(to: fixture.journalURL(damagedID))
+    let workspace = HistoryWorkspaceModel(
+        recoveryDirectoryURL: fixture.recoveryURL,
+        onLoadPage: { limit, cursor, filter, query in try fixture.store.loadHistoryPage(limit: limit, after: cursor, filter: filter, query: query) },
+        onLoadRecord: { id in try fixture.store.loadRecord(id: id) },
+        onHistoryIndexStatus: { try fixture.store.historyIndexStatus() },
+        onPrepareIndexURLs: { urls, isCancelled in try fixture.store.prepareHistoryIndexBatch(urls: urls, isCancelled: isCancelled) }
+    )
+    defer { workspace.cancel() }
+
+    workspace.activate()
+    await waitForHistoryCondition(attempts: 2_000) { !workspace.isLoadingIndex || workspace.indexError != nil }
+    #expect(workspace.indexError == nil)
+    #expect(try fixture.store.historyIndexStatus().isComplete)
+    let index = try fixture.store.loadHistoryIndex()
+    #expect(index.unreadableCount == 1)
+    #expect(index.records.count == 11)
+
+    var repaired = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture.journalURL(fixture.sortedIDs[0]))) as? [String: Any]
+    repaired?["id"] = damagedID.uuidString
+    repaired?["audioFileName"] = "\(damagedID.uuidString).wav"
+    try JSONSerialization.data(withJSONObject: repaired ?? [:]).write(to: fixture.journalURL(damagedID))
+    #expect(try fixture.store.historyIndexStatus().isComplete == false)
+    try fixture.store.prepareHistoryIndex(limit: 20)
+    #expect(try fixture.store.historyIndexStatus().isComplete)
+    #expect(try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "").unreadableCount == 0)
+}
+
+@Test
 func largeArchiveRecordingUpdatesAvoidFullIndexScans() throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 2_005)
     defer { fixture.remove() }

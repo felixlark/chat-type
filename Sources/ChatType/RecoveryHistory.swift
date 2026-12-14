@@ -638,7 +638,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         let legacyIDs = legacyHistoryRecordIDs()
         let candidateIDs = journalIDs.union(legacyIDs)
         let trusted = indexedTimestamps.filter { entry in
-            guard entry.value.timestampIsVerified else { return false }
+            guard entry.value.timestampIsVerified || entry.value.unreadable else { return false }
             if journalIDs.contains(entry.key) { return true }
             return legacyIDs.contains(entry.key)
         }
@@ -695,14 +695,24 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
             let modification = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
             let check = historyTimestampAndReadiness(from: url)
-            guard let timestamp = check.timestamp, !check.unreadable else { continue }
-            let entry = HistoryTimestampEntry(
-                id: id,
-                timestamp: timestamp,
-                modificationDate: modification,
-                timestampIsVerified: true,
-                unreadable: false
-            )
+            let entry: HistoryTimestampEntry
+            if let timestamp = check.timestamp, !check.unreadable {
+                entry = HistoryTimestampEntry(
+                    id: id,
+                    timestamp: timestamp,
+                    modificationDate: modification,
+                    timestampIsVerified: true,
+                    unreadable: false
+                )
+            } else {
+                entry = HistoryTimestampEntry(
+                    id: id,
+                    timestamp: indexedTimestamps[id]?.timestamp ?? .distantPast,
+                    modificationDate: modification,
+                    timestampIsVerified: false,
+                    unreadable: true
+                )
+            }
             updated[id] = entry
         }
         let batchEntries = urls.compactMap { url -> HistoryTimestampEntry? in
@@ -1160,8 +1170,12 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         var candidates: [UUID: HistoryTimestampEntry] = [:]
         var existingSequence = 0
         var conflictingIDs = Set<UUID>()
+        var unreadableByID: [UUID: HistoryTimestampEntry] = [:]
         var entriesByID: [UUID: [HistoryTimestampEntry]] = [:]
-        for entry in entries { entriesByID[entry.id, default: []].append(entry) }
+        for entry in entries {
+            entriesByID[entry.id, default: []].append(entry)
+            if entry.unreadable { unreadableByID[entry.id] = entry }
+        }
         for (id, variants) in entriesByID {
             candidates[id] = variants.last
         }
@@ -1185,6 +1199,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                     unreadable: false
                 )
                 candidates[line.id] = entry
+                unreadableByID.removeValue(forKey: line.id)
             }
         }
         var revalidated: [UUID: HistoryTimestampEntry] = [:]
@@ -1203,6 +1218,9 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             )
         }
         for (id, entry) in revalidated { candidates[id] = entry }
+        for (id, entry) in unreadableByID where knownFiles[id] == entry.modificationDate {
+            candidates[id] = entry
+        }
         timestampPatchSequence = existingSequence
         var valid: [UUID: HistoryTimestampEntry] = [:]
         for entry in candidates.values {

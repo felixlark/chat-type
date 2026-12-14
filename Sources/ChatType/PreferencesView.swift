@@ -107,6 +107,9 @@ struct PreferencesView: View {
         onPrepareHistoryIndexBatch: @escaping @Sendable (Int, @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation = { _, _ in
             RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
         },
+        onPrepareHistoryIndexURLs: @escaping @Sendable ([URL], @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation = { _, _ in
+            RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
+        },
         recoveryDirectoryURL: URL,
         onRetryRecoveryRecord: @escaping (RecoveryRecord, UUID?) -> Void,
         onReprocessRecoveryRecord: @escaping (RecoveryRecord, UUID?) -> Void,
@@ -135,7 +138,8 @@ struct PreferencesView: View {
             onLoadRecord: onLoadHistoryRecord,
             onPrepareIndex: onPrepareHistoryIndex,
             onHistoryIndexStatus: onHistoryIndexStatus,
-            onPrepareIndexBatch: onPrepareHistoryIndexBatch
+            onPrepareIndexBatch: onPrepareHistoryIndexBatch,
+            onPrepareIndexURLs: onPrepareHistoryIndexURLs
         ))
         _copiedDeviceCode = State(initialValue: nil)
         _selectedSection = State(initialValue: focusRecoveryHistory ? .recovery : .account)
