@@ -771,8 +771,10 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             preparationEntries = initialEntries
             preparationJournalIDs = initialJournalIDs
         }
-        let entries = try prepareHistoryIndexBatchLocked(urls: urls, isCancelled: isCancelled)
-        var trustedIDs = Set(entries.map(\.id))
+        _ = try prepareHistoryIndexBatchLocked(urls: urls, isCancelled: isCancelled)
+        var trustedIDs = Set(preparationEntries?.filter {
+            $0.value.timestampIsVerified || $0.value.unreadable
+        }.map(\.key) ?? [])
         let requestedIDs = Set(urls.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
         var legacyIDs: Set<UUID> = []
         var seed: [HistoryTimestampEntry] = []
@@ -796,11 +798,6 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             legacyIDs = legacyHistoryRecordIDs()
         }
         trustedIDs.formUnion(seed.map { $0.id })
-        lock.lock()
-        trustedIDs.formUnion(requestedIDs.filter { id in
-            preparationEntries?[id]?.timestampIsVerified == true || preparationEntries?[id]?.unreadable == true
-        })
-        lock.unlock()
         if !seed.isEmpty { appendTimestampEntries(seed) }
         return RecoveryHistoryIndexPreparation(
             journalFilesRead: urls.count,

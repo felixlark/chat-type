@@ -909,6 +909,23 @@ func timestampPatchSurvivesIncrementalBatchesAndSwappedOrder() throws {
 }
 
 @Test
+func batchPreparationReturnsCumulativeTrustedIDs() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 25)
+    defer { fixture.remove() }
+    let store = fixture.store
+    let urls = fixture.sortedIDs.map { fixture.journalURL($0) }
+    var previousCount = 0
+    for batch in stride(from: 0, to: urls.count, by: 10) {
+        let preparation = try store.prepareHistoryIndexBatch(
+            urls: Array(urls[batch..<min(batch + 10, urls.count)])
+        )
+        #expect(preparation.trustedIDs.count > previousCount)
+        previousCount = preparation.trustedIDs.count
+    }
+    #expect(previousCount == fixture.sortedIDs.count)
+}
+
+@Test
 func productionHistoryConstructionWiresURLBatchPreparer() throws {
     let sources = [
         "AppCoordinator.swift",
