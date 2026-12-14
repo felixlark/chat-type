@@ -110,7 +110,7 @@ func recoveryHistoryPagesKeepTenRowsAndExposeNavigation() throws {
     let stats = store.historyReadStatsSnapshot()
     #expect(stats.summaryRecordsRead == 10)
     #expect(stats.journalFilesRead == 10)
-    #expect(stats.indexBuildJournalFilesRead == 21)
+    #expect(stats.indexBuildJournalFilesRead == 0)
 
     var cursor: RecoveryHistoryPageCursor?
     var historyPageIDs: [UUID] = []
@@ -780,6 +780,36 @@ func historyIndexPreparationDistinguishesColdWarmAndStaleStates() throws {
     #expect(stale.hadIndexBefore == true)
     #expect(stale.journalFilesRead == 1)
     #expect(stale.usedIndex == false)
+}
+
+@Test
+func recordedHistoryTimestampsAreTrustedOnNextOpen() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("source.wav")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try Data("wav".utf8).write(to: source)
+    let store = RecoveryStore(directoryURL: root.appendingPathComponent("Recovery", isDirectory: true))
+    for index in 0..<12 {
+        try store.record(RecoveryRecordInput(
+            timestamp: Date(timeIntervalSince1970: 1_700_000_000 + TimeInterval(index)),
+            sourceAudioURL: source,
+            durationMs: 1_000,
+            asrText: "record \(index)",
+            polishText: nil,
+            appName: nil,
+            appBundleIdentifier: nil,
+            outcome: "pasted",
+            errorMessage: nil
+        ))
+    }
+
+    let reader = RecoveryStore(directoryURL: store.directoryURL)
+    let preparation = try reader.prepareHistoryIndex()
+    #expect(preparation.hadIndexBefore == true)
+    #expect(preparation.journalFilesRead == 0)
+    #expect(preparation.usedIndex == true)
 }
 
 @Test @MainActor

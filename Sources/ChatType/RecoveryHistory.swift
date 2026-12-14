@@ -966,7 +966,13 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
            let stored = try? timestampIndexDecoder.decode([HistoryTimestampEntry].self, from: data) {
             entries = Dictionary(uniqueKeysWithValues: stored.map { ($0.id, $0) })
         }
-        entries[id] = HistoryTimestampEntry(id: id, timestamp: timestamp, modificationDate: modificationDate, unreadable: false)
+        entries[id] = HistoryTimestampEntry(
+            id: id,
+            timestamp: timestamp,
+            modificationDate: modificationDate,
+            timestampIsVerified: true,
+            unreadable: false
+        )
         saveHistoryTimestampIndex(entries, synchronize: false)
         unreadableJournalIDs.remove(id)
         historyCandidateCache = nil

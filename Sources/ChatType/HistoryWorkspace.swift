@@ -346,7 +346,7 @@ final class HistoryWorkspaceModel: ObservableObject {
         } else if selectedRecordID == nil {
             reconcileSelection()
         }
-        if !isKnownRecord {
+        if !isKnownRecord && hasActivated {
             refreshTotalCount()
         }
     }
