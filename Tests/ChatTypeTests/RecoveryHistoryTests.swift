@@ -894,6 +894,21 @@ func repeatedRecordUpdatesDoNotRewriteUnchangedTimestampIndex() throws {
 }
 
 @Test
+func timestampPatchSurvivesIncrementalBatchesAndSwappedOrder() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 3)
+    defer { fixture.remove() }
+    let ids = fixture.sortedIDs
+    let store = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let urls = ids.map { fixture.journalURL($0) }
+    _ = try store.prepareHistoryIndexBatch(urls: [urls[1], urls[0]])
+    _ = try store.prepareHistoryIndexBatch(urls: [urls[2]])
+    let status = try store.historyIndexStatus()
+    #expect(status.isComplete)
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    #expect(try reopened.historyIndexStatus().isComplete)
+}
+
+@Test
 func largeArchiveRecordingUpdatesAvoidFullIndexScans() throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 2_005)
     defer { fixture.remove() }
@@ -1066,7 +1081,8 @@ func coldHistoryActivationAutomaticallyCompletesIndexAndLoadsTen() async throws 
         onLoadRecord: { id in try fixture.store.loadRecord(id: id) },
         onPrepareIndex: { _ = try fixture.store.prepareHistoryIndex() },
         onHistoryIndexStatus: { try fixture.store.historyIndexStatus() },
-        onPrepareIndexBatch: { limit, _ in try fixture.store.prepareHistoryIndex(limit: limit) }
+        onPrepareIndexBatch: { limit, _ in try fixture.store.prepareHistoryIndex(limit: limit) },
+        onPrepareIndexURLs: { urls, isCancelled in try fixture.store.prepareHistoryIndexBatch(urls: urls, isCancelled: isCancelled) }
     )
     defer { workspace.cancel() }
 
@@ -1579,7 +1595,8 @@ func searchAndFilterDuringIndexBackfillDoNotBypassPreparation() async throws {
         onLoadRecord: { id in try fixture.store.loadRecord(id: id) },
         onPrepareIndex: { _ = try fixture.store.prepareHistoryIndex() },
         onHistoryIndexStatus: { try fixture.store.historyIndexStatus() },
-        onPrepareIndexBatch: { limit, _ in try fixture.store.prepareHistoryIndex(limit: limit) }
+        onPrepareIndexBatch: { limit, _ in try fixture.store.prepareHistoryIndex(limit: limit) },
+        onPrepareIndexURLs: { urls, isCancelled in try fixture.store.prepareHistoryIndexBatch(urls: urls, isCancelled: isCancelled) }
     )
     defer { workspace.cancel() }
 
@@ -1610,6 +1627,11 @@ func indexBackfillPublishesIntermediateProgressAndCancellation() async throws {
             if isCancelled() { throw CancellationError() }
             _ = calls.increment()
             return try fixture.store.prepareHistoryIndex(limit: limit, isCancelled: isCancelled)
+        },
+        onPrepareIndexURLs: { urls, isCancelled in
+            if isCancelled() { throw CancellationError() }
+            _ = calls.increment()
+            return try fixture.store.prepareHistoryIndexBatch(urls: urls, isCancelled: isCancelled)
         }
     )
     defer { workspace.cancel() }
@@ -1646,6 +1668,10 @@ func indexBackfillStopsOnWriteFailureAndDoesNotSpin() async throws {
         onPrepareIndexBatch: { _, _ in
             _ = calls.increment()
             throw RecorderError.recordingStorageFailed("write failed")
+        },
+        onPrepareIndexURLs: { _, _ in
+            _ = calls.increment()
+            throw RecorderError.recordingStorageFailed("write failed")
         }
     )
     defer { workspace.cancel() }
@@ -1672,6 +1698,17 @@ func indexBackfillStopsWhenProgressDoesNotAdvance() async throws {
         onPrepareIndex: { _ = try fixture.store.prepareHistoryIndex() },
         onHistoryIndexStatus: { try fixture.store.historyIndexStatus() },
         onPrepareIndexBatch: { limit, _ in
+            _ = calls.increment()
+            return RecoveryHistoryIndexPreparation(
+                journalFilesRead: 0,
+                hadIndexBefore: true,
+                usedIndex: false,
+                trustedIDs: [],
+                candidateIDs: Set(fixture.sortedIDs),
+                isComplete: false
+            )
+        },
+        onPrepareIndexURLs: { _, _ in
             _ = calls.increment()
             return RecoveryHistoryIndexPreparation(
                 journalFilesRead: 0,
@@ -1803,6 +1840,10 @@ func indexBackfillRecoversAfterWriteFailure() async throws {
         onPrepareIndexBatch: { limit, _ in
             guard allowWrites.current else { throw RecorderError.recordingStorageFailed("write failed") }
             return try fixture.store.prepareHistoryIndex(limit: limit)
+        },
+        onPrepareIndexURLs: { urls, _ in
+            guard allowWrites.current else { throw RecorderError.recordingStorageFailed("write failed") }
+            return try fixture.store.prepareHistoryIndexBatch(urls: urls)
         }
     )
     defer { workspace.cancel() }
@@ -1826,7 +1867,8 @@ func cancelledIndexPreparationDoesNotPublishStaleProgress() async throws {
         onLoadRecord: { id in try fixture.store.loadRecord(id: id) },
         onPrepareIndex: { _ = try fixture.store.prepareHistoryIndex() },
         onHistoryIndexStatus: { try fixture.store.historyIndexStatus() },
-        onPrepareIndexBatch: { limit, isCancelled in try fixture.store.prepareHistoryIndex(limit: limit, isCancelled: isCancelled) }
+        onPrepareIndexBatch: { limit, isCancelled in try fixture.store.prepareHistoryIndex(limit: limit, isCancelled: isCancelled) },
+        onPrepareIndexURLs: { urls, isCancelled in try fixture.store.prepareHistoryIndexBatch(urls: urls, isCancelled: isCancelled) }
     )
     defer { workspace.cancel() }
     workspace.activate()

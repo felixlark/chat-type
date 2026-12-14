@@ -81,6 +81,7 @@ final class HistoryWorkspaceModel: ObservableObject {
     private let onPrepareIndex: @Sendable () throws -> Void
     private let onHistoryIndexStatus: @Sendable () throws -> RecoveryHistoryIndexStatus
     private let onPrepareIndexBatch: @Sendable (Int, @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation
+    private let onPrepareIndexURLs: @Sendable ([URL], @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation
     private let onLoadRecord: @Sendable (UUID) throws -> RecoveryRecord?
     private var indexPreparationWorker: Task<Result<RecoveryHistoryIndexPreparation?, Error>, Never>?
     private var indexWorker: Task<Result<RecoveryHistoryIndexPage, Error>, Never>?
@@ -111,6 +112,9 @@ final class HistoryWorkspaceModel: ObservableObject {
         onHistoryIndexStatus: @escaping @Sendable () throws -> RecoveryHistoryIndexStatus = { .complete },
         onPrepareIndexBatch: @escaping @Sendable (Int, @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation = { _, _ in
             RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
+        },
+        onPrepareIndexURLs: @escaping @Sendable ([URL], @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation = { _, _ in
+            RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
         }
     ) {
         self.recoveryDirectoryURL = recoveryDirectoryURL
@@ -119,6 +123,7 @@ final class HistoryWorkspaceModel: ObservableObject {
         self.onPrepareIndex = onPrepareIndex
         self.onHistoryIndexStatus = onHistoryIndexStatus
         self.onPrepareIndexBatch = onPrepareIndexBatch
+        self.onPrepareIndexURLs = onPrepareIndexURLs
     }
 
     var filteredRecords: [RecoveryHistorySummary] {
@@ -179,25 +184,50 @@ final class HistoryWorkspaceModel: ObservableObject {
         nextCursor = nil
         hasMore = false
         let statusLoader = onHistoryIndexStatus
-        let batchPreparer = onPrepareIndexBatch
+        let urlBatchPreparer = onPrepareIndexURLs
         let worker = Task.detached(priority: .utility) { () -> Result<RecoveryHistoryIndexPreparation?, Error> in
             do {
-                var previousTrusted: Set<UUID> = []
+                let initialStatus = try statusLoader()
+                if initialStatus.isComplete { return .success(nil) }
+                let root = self.recoveryDirectoryURL.appendingPathComponent("Records", isDirectory: true)
+                let allURLs = (try? FileManager.default.contentsOfDirectory(
+                    at: root,
+                    includingPropertiesForKeys: [.contentModificationDateKey],
+                    options: [.skipsHiddenFiles]
+                ))?.filter { $0.pathExtension.lowercased() == "json" }
+                    .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
+                let trusted = initialStatus.trustedIDs
+                let pending = allURLs.filter { url in
+                    guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return false }
+                    return !trusted.contains(id)
+                }
+                var previousOffset = 0
                 var lastPreparation: RecoveryHistoryIndexPreparation?
-                while !Task.isCancelled {
-                    let status = try statusLoader()
-                    if status.isComplete { return .success(nil) }
-                    let batch = try batchPreparer(Self.pageSize) {
+                var offset = 0
+                while !Task.isCancelled, offset < pending.count {
+                    let slice = Array(pending[offset..<min(offset + Self.pageSize, pending.count)])
+                    let batch: RecoveryHistoryIndexPreparation
+                    batch = try urlBatchPreparer(slice) {
                         Task.isCancelled || self.indexPreparationCancelled.current
                     }
-                    let persisted = try statusLoader()
+                    offset += slice.count
+                    let persisted = RecoveryHistoryIndexPreparation(
+                        journalFilesRead: batch.journalFilesRead,
+                        hadIndexBefore: batch.hadIndexBefore,
+                        usedIndex: batch.usedIndex,
+                        trustedIDs: batch.trustedIDs,
+                        candidateIDs: batch.candidateIDs,
+                        isComplete: batch.isComplete
+                    )
                     let combined = RecoveryHistoryIndexPreparation(
                         journalFilesRead: batch.journalFilesRead,
                         hadIndexBefore: batch.hadIndexBefore,
                         usedIndex: batch.usedIndex,
                         trustedIDs: persisted.trustedIDs,
                         candidateIDs: persisted.candidateIDs,
-                        isComplete: persisted.isComplete
+                        isComplete: offset >= pending.count ? (try statusLoader()).isComplete : false,
+                        indexMilliseconds: batch.indexMilliseconds,
+                        preparedCandidateIDs: Set(slice.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
                     )
                     lastPreparation = combined
                     await MainActor.run {
@@ -207,10 +237,12 @@ final class HistoryWorkspaceModel: ObservableObject {
                         self.isLoadingIndex = !persisted.isComplete
                         self.indexError = nil
                     }
-                    if persisted.isComplete || combined.trustedIDs.count == previousTrusted.count {
-                        return .success(combined.isComplete ? nil : combined)
+                    if combined.isComplete { return .success(nil) }
+                    let progressed = offset > previousOffset
+                    if !progressed {
+                        return .success(combined)
                     }
-                    previousTrusted = combined.trustedIDs
+                    previousOffset = offset
                 }
                 return .success(lastPreparation)
             } catch {
