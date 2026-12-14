@@ -886,6 +886,124 @@ func repeatedRecordUpdatesDoNotRewriteUnchangedTimestampIndex() throws {
     #expect(try Data(contentsOf: indexURL) == before)
     let page = try writer.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
     #expect(page.records.first(where: { $0.id == id })?.timestamp == fixture.recordTimestamp(index: 0))
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let reopenedStatus = try reopened.historyIndexStatus()
+    #expect(reopenedStatus.isComplete)
+    let reopenedPage = try reopened.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    #expect(reopenedPage.records.first(where: { $0.id == id })?.timestamp == fixture.recordTimestamp(index: 0))
+}
+
+@Test
+func largeArchiveRecordingUpdatesAvoidFullIndexScans() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2_005)
+    defer { fixture.remove() }
+    try fixture.store.prepareHistoryIndex()
+    let id = try #require(fixture.sortedIDs.first)
+    let audioDirectory = fixture.recoveryURL.appendingPathComponent("Audio", isDirectory: true)
+    try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+    let source = audioDirectory.appendingPathComponent("\(id.uuidString).wav")
+    try Data("wav".utf8).write(to: source)
+    let writer = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let before = writer.historyReadStatsSnapshot()
+    let input = RecoveryRecordInput(
+        timestamp: fixture.recordTimestamp(index: 0),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "synthetic asr",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    )
+    try writer.record(input)
+    let afterUpdate = writer.historyReadStatsSnapshot()
+    #expect(afterUpdate.indexReads - before.indexReads <= 2)
+    #expect(afterUpdate.indexDecodes - before.indexDecodes <= 2)
+    #expect(afterUpdate.indexWrites - before.indexWrites <= 1)
+    #expect(afterUpdate.indexMilliseconds - before.indexMilliseconds < 2_000)
+
+    let beforeLifecycle = writer.historyReadStatsSnapshot()
+    try writer.record(RecoveryRecordInput(
+        timestamp: fixture.recordTimestamp(index: 0),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: nil,
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "cancelled",
+        errorMessage: nil
+    ))
+    try writer.record(RecoveryRecordInput(
+        timestamp: fixture.recordTimestamp(index: 0),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "sealed synthetic",
+        polishText: "sealed polish",
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+    let afterLifecycle = writer.historyReadStatsSnapshot()
+    #expect(afterLifecycle.indexReads - beforeLifecycle.indexReads <= 4)
+    #expect(afterLifecycle.indexDecodes - beforeLifecycle.indexDecodes <= 4)
+    #expect(afterLifecycle.indexWrites - beforeLifecycle.indexWrites <= 2)
+
+    let newID = UUID()
+    let newSource = recordingAudioURL(for: newID, recoveryURL: fixture.recoveryURL)
+    try writer.record(RecoveryRecordInput(
+        timestamp: Date(timeIntervalSince1970: 1_700_002_010),
+        sourceAudioURL: newSource,
+        durationMs: 1_000,
+        asrText: "new synthetic",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil,
+        parentRecordID: newID
+    ))
+    let afterAdd = writer.historyReadStatsSnapshot()
+    #expect(afterAdd.indexReads - afterLifecycle.indexReads <= 4)
+    #expect(afterAdd.indexDecodes - afterLifecycle.indexDecodes <= 4)
+    #expect(afterAdd.indexWrites - afterLifecycle.indexWrites <= 4)
+
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let status = try reopened.historyIndexStatus()
+    #expect(status.isComplete)
+    var seen: Set<UUID> = []
+    var cursor: RecoveryHistoryPageCursor?
+    for _ in 0..<300 {
+        let chunk = try reopened.loadHistoryPage(limit: 10, after: cursor, filter: .all, query: "")
+        seen.formUnion(chunk.records.map(\.id))
+        cursor = chunk.nextCursor
+        if cursor == nil { break }
+    }
+    #expect(seen.count == 2_006)
+    #expect(seen.contains(newID))
+    let page = try reopened.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    #expect(page.records.count == 10)
+    #expect(reopened.historyReadStatsSnapshot().indexBuildJournalFilesRead == 0)
+
+    let externalID = try #require(fixture.sortedIDs.last)
+    let externalURL = fixture.journalURL(externalID)
+    var external = try JSONSerialization.jsonObject(with: Data(contentsOf: externalURL)) as? [String: Any]
+    external?["polishText"] = "externally changed"
+    try JSONSerialization.data(withJSONObject: external ?? [:]).write(to: externalURL)
+    let changedStore = RecoveryStore(directoryURL: fixture.recoveryURL)
+    #expect(try changedStore.historyIndexStatus().isComplete == false)
+    let repaired = try changedStore.prepareHistoryIndex(limit: 20)
+    #expect(repaired.journalFilesRead == 1)
+}
+
+private func recordingAudioURL(for id: UUID, recoveryURL: URL) -> URL {
+    let directory = recoveryURL.appendingPathComponent("Audio", isDirectory: true)
+    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appendingPathComponent("\(id.uuidString).wav")
+    try? Data("wav".utf8).write(to: url)
+    return url
 }
 
 @Test @MainActor
