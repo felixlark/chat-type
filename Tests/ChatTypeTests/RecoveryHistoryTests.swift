@@ -969,6 +969,59 @@ func corruptJournalDoesNotBlockBackfillAndCanBeRepaired() async throws {
     #expect(try fixture.store.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "").unreadableCount == 0)
 }
 
+@Test @MainActor
+func mixedLegacyAndJournalColdStartUsesSharedConstructionLogic() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 8)
+    defer { fixture.remove() }
+    let legacy = fixture.recoveryURL.appendingPathComponent("recovery-history.jsonl")
+    var legacyOnly = fixture.sortedIDs[6]
+    var overlapping = fixture.sortedIDs[4]
+    let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+    var lines: [String] = []
+    for (index, id) in fixture.sortedIDs.enumerated() {
+        let stamp = index == 4 ? Date(timeIntervalSince1970: 1_600_000_000) : fixture.recordTimestamp(index: index)
+        let record = RecoveryRecord(id: id, timestamp: stamp, audioFileName: "\(id.uuidString).wav", audioDurationMs: 1_000,
+                                    asrText: "legacy \(index)", polishText: nil, appName: nil, appBundleIdentifier: nil,
+                                    outcome: "pasted", errorMessage: nil)
+        lines.append(String(data: try encoder.encode(record), encoding: .utf8)!)
+    }
+    legacyOnly = fixture.sortedIDs[7]
+    try FileManager.default.removeItem(at: fixture.journalURL(legacyOnly))
+    overlapping = fixture.sortedIDs[4]
+    try lines.joined(separator: "\n").write(to: legacy, atomically: true, encoding: .utf8)
+
+    let workspace = makeProductionHistoryWorkspace(store: fixture.store, recoveryURL: fixture.recoveryURL)
+    defer { workspace.cancel() }
+    workspace.activate()
+    await waitForHistoryCondition(attempts: 2_000) { workspace.index.records.count == 8 && !workspace.isLoadingIndex }
+    #expect(workspace.indexError == nil)
+    #expect(try fixture.store.historyIndexStatus().isComplete)
+    let firstTen = workspace.index.records.map(\.id)
+    #expect(firstTen.contains(legacyOnly))
+    #expect(firstTen.contains(overlapping))
+    let top = try #require(firstTen.first)
+    let expectedTop = fixture.sortedIDs.reversed()[0]
+    #expect(top == expectedTop)
+
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let reopenedPage = try reopened.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    #expect(reopenedPage.records.map(\.id) == firstTen)
+    #expect(reopened.historyReadStatsSnapshot().indexBuildJournalFilesRead == 0)
+}
+
+@MainActor
+private func makeProductionHistoryWorkspace(store: RecoveryStore, recoveryURL: URL) -> HistoryWorkspaceModel {
+    HistoryWorkspaceModel(
+        recoveryDirectoryURL: recoveryURL,
+        onLoadPage: { limit, cursor, filter, query in try store.loadHistoryPage(limit: limit, after: cursor, filter: filter, query: query) },
+        onLoadRecord: { id in try store.loadRecord(id: id) },
+        onPrepareIndex: { _ = try store.prepareHistoryIndex() },
+        onHistoryIndexStatus: { try store.historyIndexStatus() },
+        onPrepareIndexBatch: { limit, isCancelled in try store.prepareHistoryIndex(limit: limit, isCancelled: isCancelled) },
+        onPrepareIndexURLs: { urls, isCancelled in try store.prepareHistoryIndexBatch(urls: urls, isCancelled: isCancelled) }
+    )
+}
+
 @Test
 func largeArchiveRecordingUpdatesAvoidFullIndexScans() throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 2_005)
@@ -994,6 +1047,7 @@ func largeArchiveRecordingUpdatesAvoidFullIndexScans() throws {
     )
     try writer.record(input)
     let afterUpdate = writer.historyReadStatsSnapshot()
+    print("HOT_UPDATE_2005 indexReads=\(afterUpdate.indexReads - before.indexReads) indexDecodes=\(afterUpdate.indexDecodes - before.indexDecodes) indexBytesRead=\(afterUpdate.indexBytesRead - before.indexBytesRead) indexBytesWritten=\(afterUpdate.indexBytesWritten - before.indexBytesWritten) indexMilliseconds=\(afterUpdate.indexMilliseconds - before.indexMilliseconds)")
     #expect(afterUpdate.indexReads - before.indexReads <= 2)
     #expect(afterUpdate.indexDecodes - before.indexDecodes <= 2)
     #expect(afterUpdate.indexWrites - before.indexWrites <= 1)
@@ -1147,16 +1201,22 @@ func coldHistoryActivationAutomaticallyCompletesIndexAndLoadsTen() async throws 
     )
     defer { workspace.cancel() }
 
+    let started = Date()
     workspace.activate()
+    await waitForHistoryCondition(attempts: 12_000) { workspace.indexPreparation != nil || workspace.index.records.count > 0 }
+    let firstFeedbackMs = Int(Date().timeIntervalSince(started) * 1_000)
     await waitForHistoryCondition(attempts: 12_000) {
         workspace.index.records.count == 10 && workspace.indexPreparation == nil
     }
+    let tenRecordsMs = Int(Date().timeIntervalSince(started) * 1_000)
+    print("COLD_2005_TIMING firstFeedbackMs=\(firstFeedbackMs) tenRecordsMs=\(tenRecordsMs)")
     #expect(workspace.index.records.count == 10)
     #expect(workspace.indexPreparation == nil)
     #expect(continueCalls == 0)
     #expect(refreshCalls == 0)
     #expect(try fixture.store.historyIndexStatus().isComplete)
     let stats = fixture.store.historyReadStatsSnapshot()
+    print("COLD_2005_STATS scans=\(stats.journalDirectoryScans) indexReads=\(stats.indexReads) indexDecodes=\(stats.indexDecodes) indexBytesRead=\(stats.indexBytesRead) indexBytesWritten=\(stats.indexBytesWritten) indexMilliseconds=\(stats.indexMilliseconds)")
     #expect(stats.indexBuildJournalFilesRead == 2_005)
     #expect(stats.summaryRecordsRead == 10)
     #expect(stats.journalFilesRead == 10)
