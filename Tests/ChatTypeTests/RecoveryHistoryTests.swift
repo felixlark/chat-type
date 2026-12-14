@@ -926,6 +926,67 @@ func refreshedHistoryCanReloadAllPreviouslyLoadedOlderPages() async throws {
     #expect(workspace.index.records.count == 30)
 }
 
+@Test @MainActor
+func refreshingHistoryDoesNotMergeBufferedUpdatesFromPreviousView() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 20)
+    defer { fixture.remove() }
+    let pageBox = CounterBox()
+    let workspace = HistoryWorkspaceModel(
+        recoveryDirectoryURL: fixture.recoveryURL,
+        onLoadPage: { limit, cursor, _, _ in
+            let page = try fixture.store.loadHistoryPage(limit: limit, after: cursor, filter: .all, query: "")
+            pageBox.increment()
+            return RecoveryHistoryIndexPage(
+                records: page.records,
+                totalCount: page.totalCount,
+                unreadableCount: page.unreadableCount,
+                nextCursor: page.nextCursor
+            )
+        },
+        onLoadRecord: { id in try fixture.store.loadRecord(id: id) }
+    )
+    defer { workspace.cancel() }
+
+    workspace.activate()
+    await waitForHistoryCondition { workspace.index.records.count == 10 }
+    workspace.loadOlder()
+    await waitForHistoryCondition { workspace.index.records.count == 20 }
+
+    let id = fixture.sortedIDs.last!
+    let record = RecoveryRecord(
+        id: id,
+        timestamp: Date(timeIntervalSince1970: 1_500_000_000),
+        audioFileName: "\(id.uuidString).wav",
+        audioDurationMs: 1_000,
+        asrText: "stale buffered update",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    )
+    workspace.recordDidChange(record, directory: fixture.recoveryURL.path)
+    workspace.refreshIndex()
+    await waitForHistoryCondition { pageBox.snapshot() >= 2 && !workspace.isLoadingIndex }
+    #expect(workspace.index.records.count == 10)
+    #expect(!workspace.index.records.contains { $0.asrText == "stale buffered update" })
+}
+
+private final class CounterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func increment() {
+        lock.lock(); defer { lock.unlock() }
+        value += 1
+    }
+
+    func snapshot() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return value
+    }
+}
+
 private final class TotalBox: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Int

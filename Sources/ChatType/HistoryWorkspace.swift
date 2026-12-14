@@ -178,6 +178,7 @@ final class HistoryWorkspaceModel: ObservableObject {
     private func prepareForNewIndexLoad() {
         indexGeneration = UUID()
         knownRecordIDs.removeAll()
+        pendingRecordUpdates.removeAll()
         isLoadingIndex = true
         isLoadingOlder = false
         indexError = nil
