@@ -1513,6 +1513,113 @@ func lockFailureDoesNotWriteWithoutLock() throws {
     #expect(after == before)
 }
 
+@Test
+func compactionDoesNotRestoreRemovedLegacyRecordOnReopen() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
+    defer { fixture.remove() }
+    let store = fixture.store
+    try store.prepareHistoryIndex()
+    let staleID = fixture.sortedIDs[0]
+    try FileManager.default.removeItem(at: fixture.journalURL(staleID))
+    let indexURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.json")
+    var rows = try JSONSerialization.jsonObject(with: Data(contentsOf: indexURL)) as? [[String: Any]] ?? []
+    rows.removeAll { ($0["id"] as? String) == staleID.uuidString }
+    try JSONSerialization.data(withJSONObject: rows).write(to: indexURL, options: .atomic)
+
+    let firstReopen = RecoveryStore(directoryURL: fixture.recoveryURL)
+    #expect(try firstReopen.historyIndexStatus().trustedRecordCount == 1)
+    let secondReopen = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let status = try secondReopen.historyIndexStatus()
+    #expect(status.trustedRecordCount == 1)
+    #expect(!status.trustedIDs.contains(staleID))
+}
+
+@Test
+func compactionBaseReadFailureLeavesFilesUnchanged() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
+    defer { fixture.remove() }
+    let store = fixture.store
+    try store.prepareHistoryIndex()
+    let indexURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.json")
+    let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
+    let indexBefore = try Data(contentsOf: indexURL)
+    let patchBefore = try? Data(contentsOf: patchURL)
+    try FileManager.default.removeItem(at: indexURL)
+    try FileManager.default.createDirectory(at: indexURL, withIntermediateDirectories: true)
+    #expect(try !store.historyIndexStatus().isComplete)
+    #expect((try? Data(contentsOf: indexURL)) == nil)
+    if let patchBefore {
+        #expect(try Data(contentsOf: patchURL) == patchBefore)
+    } else {
+        #expect((try? Data(contentsOf: patchURL)) == nil)
+    }
+    try FileManager.default.removeItem(at: indexURL)
+    try indexBefore.write(to: indexURL)
+}
+
+@Test
+func outOfOrderPatchSequenceKeepsLatestValidTimestamp() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 1)
+    defer { fixture.remove() }
+    let store = fixture.store
+    let id = fixture.sortedIDs[0]
+    let indexURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.json")
+    try Data("[]".utf8).write(to: indexURL, options: .atomic)
+    let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
+    let modification = Date(timeIntervalSince1970: 1_600_000_000)
+    func patch(timestamp: Date, sequence: Int) throws -> Data {
+        let object: [String: Any] = [
+            "id": id.uuidString,
+            "timestamp": ISO8601DateFormatter().string(from: timestamp),
+            "modificationTime": modification.timeIntervalSinceReferenceDate,
+            "timestampIsVerified": true,
+            "unreadable": false,
+            "sequence": sequence
+        ]
+        return try JSONSerialization.data(withJSONObject: object)
+    }
+    var data = try patch(timestamp: fixture.recordTimestamp(index: 0), sequence: 9)
+    data.append(Data([0x0A]))
+    let older = try patch(timestamp: fixture.recordTimestamp(index: 0).addingTimeInterval(100), sequence: 8)
+    data.append(older)
+    data.append(Data([0x0A]))
+    try data.write(to: patchURL)
+
+    let page = try store.loadHistoryPage(limit: 1, after: nil, filter: .all, query: "")
+    #expect(page.records.first?.timestamp == fixture.recordTimestamp(index: 0))
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let reopenedPage = try reopened.loadHistoryPage(limit: 1, after: nil, filter: .all, query: "")
+    #expect(reopenedPage.records.first?.timestamp == fixture.recordTimestamp(index: 0))
+}
+
+@Test
+func interleavedCompactionAndRecordingKeepEveryJournal() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
+    defer { fixture.remove() }
+    let compacting = fixture.store
+    let writer = RecoveryStore(directoryURL: fixture.recoveryURL)
+    try compacting.prepareHistoryIndex()
+    let indexURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.json")
+    try Data("[]".utf8).write(to: indexURL, options: .atomic)
+    let addedID = UUID()
+    let source = recordingAudioURL(for: addedID, recoveryURL: fixture.recoveryURL)
+    try writer.record(RecoveryRecordInput(
+        timestamp: Date(timeIntervalSince1970: 1_800_030_000),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "interleaved addition",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+    #expect(try !compacting.historyIndexStatus().isComplete)
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let page = try reopened.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "interleaved addition")
+    #expect(page.records.first?.id == addedID)
+}
+
 private final class LockedCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
