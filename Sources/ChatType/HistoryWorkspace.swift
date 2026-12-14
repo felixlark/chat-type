@@ -228,6 +228,8 @@ final class HistoryWorkspaceModel: ObservableObject {
                     self.isLoadingIndex = false
                     self.indexError = "历史索引未能继续，请重试。"
                 } else {
+                    self.indexPreparation = nil
+                    self.indexError = nil
                     self.finishIndexPreparationIfNeeded()
                 }
             case .failure(let error):
@@ -239,8 +241,7 @@ final class HistoryWorkspaceModel: ObservableObject {
     }
 
     private func finishIndexPreparationIfNeeded() {
-        guard indexPreparation?.isComplete == true else { return }
-        indexPreparation = nil
+        guard indexPreparation?.isComplete != false else { return }
         isLoadingIndex = false
         knownRecordIDs.removeAll()
         pendingRecordUpdates.removeAll()

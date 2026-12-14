@@ -1535,6 +1535,55 @@ func indexBackfillStopsWhenProgressDoesNotAdvance() async throws {
     #expect(calls.snapshot() == 1)
 }
 
+@Test @MainActor
+func completeIndexLoadsFirstPageWithoutPreparationState() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ChatTypeSyntheticHistory-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let page = RecoveryHistoryIndexPage(
+        records: [],
+        totalCount: 0,
+        unreadableCount: 0,
+        nextCursor: nil
+    )
+    let calls = PageCallCounter()
+    let workspace = HistoryWorkspaceModel(
+        recoveryDirectoryURL: directory,
+        onLoadPage: { _, _, _, _ in
+            _ = calls.increment()
+            return page
+        },
+        onLoadRecord: { _ in nil },
+        onHistoryIndexStatus: { .complete }
+    )
+    defer { workspace.cancel() }
+
+    workspace.activate()
+    await waitForHistoryCondition { calls.snapshot() >= 1 && !workspace.isLoadingIndex }
+    #expect(workspace.indexPreparation == nil)
+    #expect(workspace.indexError == nil)
+    #expect(!workspace.isLoadingIndex)
+    #expect(calls.snapshot() == 1)
+}
+
+@Test
+func malformedLegacyRowDoesNotBlockIndexPreparation() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 3)
+    defer { fixture.remove() }
+    let legacy = fixture.recoveryURL.appendingPathComponent("recovery-history.jsonl")
+    let malformed = """
+    {"id":"\(UUID().uuidString)","timestamp":"2026-12-14T00:00:00Z"}
+    """
+    try (malformed + "\n").write(to: legacy, atomically: true, encoding: .utf8)
+    let store = RecoveryStore(directoryURL: fixture.recoveryURL)
+
+    let status = try store.historyIndexStatus()
+    #expect(status.candidateIDs == Set(fixture.sortedIDs))
+    let preparation = try store.prepareHistoryIndex(limit: 10)
+    #expect(preparation.isComplete)
+    #expect(preparation.candidateIDs == Set(fixture.sortedIDs))
+}
+
 
 private final class ManagedNonisolatedFlag: @unchecked Sendable {
     private let lock = NSLock()
