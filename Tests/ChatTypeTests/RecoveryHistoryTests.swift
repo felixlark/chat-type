@@ -1577,13 +1577,13 @@ func staleCompactionSkipsBaseChangedAfterSnapshotWithNoPatch() throws {
     let addedTimestamp = Date(timeIntervalSince1970: 1_800_040_000)
     let source = recordingAudioURL(for: addedID, recoveryURL: fixture.recoveryURL)
     let enteredTargetPath = LockedCounter()
-    let staleSnapshotHadAddedID = ManagedNonisolatedFlag()
     let fakePatch = Data("{\"id\":\"stale-candidate\",\"timestamp\":\"2023-11-14T22:13:20Z\",\"modificationTime\":621692800,\"timestampIsVerified\":true,\"unreadable\":false,\"sequence\":1}\n".utf8)
     try Data("[]".utf8).write(to: indexURL, options: .atomic)
     try fakePatch.write(to: patchURL)
 
-    staleWriter.configureIndexIOProbe(RecoveryHistoryIndexIOProbe(beforeLock: { preLockIDs in
-        if preLockIDs.contains(addedID) { staleSnapshotHadAddedID.set(true) }
+    staleWriter.configureIndexIOProbe(RecoveryHistoryIndexIOProbe(beforeCompaction: {
+        enteredTargetPath.increment()
+    }, afterCandidatesBuilt: {
         do {
             try freshWriter.record(RecoveryRecordInput(
                 timestamp: addedTimestamp,
@@ -1597,25 +1597,12 @@ func staleCompactionSkipsBaseChangedAfterSnapshotWithNoPatch() throws {
                 errorMessage: nil
             ))
             try freshWriter.prepareHistoryIndex()
-            let staleID = fixture.sortedIDs[0]
-            try FileManager.default.setAttributes(
-                [.modificationDate: Date(timeIntervalSince1970: 1_800_040_100)],
-                ofItemAtPath: fixture.journalURL(staleID).path
-            )
-            var currentRows = try JSONSerialization.jsonObject(with: Data(contentsOf: indexURL)) as? [[String: Any]] ?? []
-            if let position = currentRows.firstIndex(where: { ($0["id"] as? String) == staleID.uuidString }) {
-                currentRows[position]["modificationTime"] = Date(timeIntervalSince1970: 1_800_040_100).timeIntervalSinceReferenceDate
-            }
-            try JSONSerialization.data(withJSONObject: currentRows).write(to: indexURL, options: .atomic)
             try? FileManager.default.removeItem(at: patchURL)
         } catch {
             Issue.record(error)
         }
-    }, beforeCompaction: {
-        enteredTargetPath.increment()
     }))
     _ = try staleWriter.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
-    #expect(!staleSnapshotHadAddedID.current)
     let freshBase = try Data(contentsOf: indexURL)
     #expect((try? Data(contentsOf: patchURL)) == nil)
     let status = try RecoveryStore(directoryURL: fixture.recoveryURL).historyIndexStatus()

@@ -104,8 +104,8 @@ struct RecoveryHistoryReadStats: Sendable, Equatable {
 }
 
 struct RecoveryHistoryIndexIOProbe: Sendable {
-    var beforeLock: (@Sendable (Set<UUID>) -> Void)?
     var beforeCompaction: (@Sendable () -> Void)?
+    var afterCandidatesBuilt: (@Sendable () -> Void)?
     var afterBaseRead: (@Sendable () -> Void)?
     var compactionReadCount = 0
 }
@@ -1391,16 +1391,12 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             if journalMatches || legacyMatches { valid[entry.id] = entry }
         }
         if valid.count != candidates.count { saveHistoryTimestampIndex(valid) }
+        if let afterCandidatesBuilt = indexIOProbe.afterCandidatesBuilt { afterCandidatesBuilt() }
         return valid
     }
 
     private func saveHistoryTimestampIndex(_ entries: [UUID: HistoryTimestampEntry], synchronize: Bool = true) {
         let started = ProcessingTiming.now()
-        let preLockIDs = Set(entries.keys)
-        let preLockBase = try? Data(contentsOf: historyTimestampIndexURL)
-        historyReadStats.indexReads += 1
-        historyReadStats.indexBytesRead += preLockBase?.count ?? 0
-        if let beforeLock = indexIOProbe.beforeLock { beforeLock(preLockIDs) }
         do {
             try withRequiredPatchLock {
                 if let beforeCompaction = indexIOProbe.beforeCompaction {
@@ -1433,11 +1429,9 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                     if let baseData {
                         guard let currentBase = try? timestampIndexDecoder.decode([HistoryTimestampEntry].self, from: baseData) else { return }
                         historyReadStats.indexDecodes += 1
-                        if preLockBase != baseData {
-                            for entry in currentBase
-                                where Self.timestampEntryIsValid(entry, knownFiles: knownFiles, legacyIDs: legacyIDs) {
-                                merged[entry.id] = entry
-                            }
+                        for entry in currentBase
+                            where Self.timestampEntryIsValid(entry, knownFiles: knownFiles, legacyIDs: legacyIDs) {
+                            if merged[entry.id] == nil || entry.timestampIsVerified { merged[entry.id] = entry }
                         }
                     }
                     for id in merged.keys where
