@@ -419,7 +419,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
     private let fileManager: FileManager
     let directoryURL: URL
-    private let lock = NSLock()
+    private let lock = NSRecursiveLock()
     private let snapshots: RecoverySnapshots
     private var writeStats = RecoveryWriteStats()
     private var historyReadStats = RecoveryHistoryReadStats()
@@ -744,15 +744,22 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         urls: [URL],
         isCancelled: @escaping @Sendable () -> Bool = { false }
     ) throws -> RecoveryHistoryIndexPreparation {
+        lock.lock(); defer { lock.unlock() }
         let started = ProcessingTiming.now()
+        let needsPreparationState = preparationEntries == nil
+        let existingEntries = preparationEntries
+        let existingJournalIDs = preparationJournalIDs
+        let initialEntries = needsPreparationState ? loadHistoryTimestampIndex() : (existingEntries ?? [:])
+        let initialJournalIDs = needsPreparationState ? Set(journalFileEntries().keys) : existingJournalIDs
         if preparationEntries == nil {
-            preparationEntries = loadHistoryTimestampIndex()
-            preparationJournalIDs = Set(journalFileEntries().keys)
+            preparationEntries = initialEntries
+            preparationJournalIDs = initialJournalIDs
         }
-        let entries = try prepareHistoryIndex(urls: urls, isCancelled: isCancelled)
+        let entries = try prepareHistoryIndexBatchLocked(urls: urls, isCancelled: isCancelled)
         var legacyIDs: Set<UUID> = []
         var seed: [HistoryTimestampEntry] = []
-        if !legacySeedCompleted {
+        let needsLegacySeed = !legacySeedCompleted
+        if needsLegacySeed {
             let legacy = legacyHistoryRecords()
             legacyIDs = Set(legacy.keys)
             let journalIDs = preparationJournalIDs
@@ -772,7 +779,6 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         }
         if !seed.isEmpty { appendTimestampEntries(seed) }
         let trusted = Set(entries.map { $0.id }).union(seed.map { $0.id })
-        let stats = historyReadStatsSnapshot()
         return RecoveryHistoryIndexPreparation(
             journalFilesRead: urls.count,
             hadIndexBefore: true,
@@ -781,9 +787,9 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             candidateIDs: legacyIDs.union(preparationJournalIDs),
             isComplete: false,
             indexMilliseconds: Int(ProcessingTiming.milliseconds(since: started)),
-            indexBytesRead: stats.indexBytesRead,
-            indexBytesWritten: stats.indexBytesWritten,
-            indexBytesNetGrowth: stats.indexBytesNetGrowth
+            indexBytesRead: historyReadStats.indexBytesRead,
+            indexBytesWritten: historyReadStats.indexBytesWritten,
+            indexBytesNetGrowth: historyReadStats.indexBytesNetGrowth
         )
     }
 
@@ -808,6 +814,10 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     @discardableResult
     private func prepareHistoryIndex(urls: [URL], isCancelled: @escaping @Sendable () -> Bool) throws -> [HistoryTimestampEntry] {
         lock.lock(); defer { lock.unlock() }
+        return try prepareHistoryIndexBatchLocked(urls: urls, isCancelled: isCancelled)
+    }
+
+    private func prepareHistoryIndexBatchLocked(urls: [URL], isCancelled: @escaping @Sendable () -> Bool) throws -> [HistoryTimestampEntry] {
         var updated = preparationEntries ?? loadHistoryTimestampIndex()
         preparationEntries = updated
         for url in urls {
@@ -1436,7 +1446,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             modificationTime: modificationDate.timeIntervalSinceReferenceDate,
             timestampIsVerified: true,
             unreadable: false,
-            sequence: 0
+            sequence: timestampPatchSequence + 1
         )
         unreadableJournalIDs.remove(id)
         if let position = historyCandidateCache?.candidates.firstIndex(where: { $0.id == id }) {
