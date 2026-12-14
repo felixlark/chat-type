@@ -473,7 +473,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         guard let lastByte = data.last else { return state }
         state.lastByte = lastByte
         let lines = data.split(separator: 0x0A, omittingEmptySubsequences: false)
-        for line in lines.dropLast().reversed() where !line.isEmpty {
+        for line in lines.reversed() where !line.isEmpty {
             state.decodes += 1
             if let patch = try? timestampIndexDecoder.decode(HistoryTimestampPatch.self, from: Data(line)) {
                 state.lastSequence = patch.sequence
