@@ -39,6 +39,21 @@ struct HistoryDayGroup: Identifiable {
     let records: [RecoveryHistorySummary]
 }
 
+private final class ManagedNonisolatedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = false
+
+    func set(_ newValue: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        stored = newValue
+    }
+
+    var value: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return stored
+    }
+}
+
 @MainActor
 final class HistoryWorkspaceModel: ObservableObject {
     @Published private(set) var index = RecoveryHistoryIndex(records: [], unreadableCount: 0)
@@ -63,16 +78,18 @@ final class HistoryWorkspaceModel: ObservableObject {
     private let onLoadPage: @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage
     private let onPrepareIndex: @Sendable () throws -> Void
     private let onHistoryIndexStatus: @Sendable () throws -> RecoveryHistoryIndexStatus
-    private let onPrepareIndexBatch: @Sendable (Int) throws -> RecoveryHistoryIndexPreparation
+    private let onPrepareIndexBatch: @Sendable (Int, @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation
     private let onLoadRecord: @Sendable (UUID) throws -> RecoveryRecord?
-    private var indexPreparationWorker: Task<Result<RecoveryHistoryIndexPreparation?, Error>, Never>?
+    private var indexPreparationWorker: Task<Result<Void, Error>, Never>?
     private var indexWorker: Task<Result<RecoveryHistoryIndexPage, Error>, Never>?
     private var indexPreparationGeneration = UUID()
+    private let indexPreparationCancelled = ManagedNonisolatedFlag()
     private var indexTask: Task<Void, Never>?
     private var olderTask: Task<Void, Never>?
     private var olderWorker: Task<Result<RecoveryHistoryIndexPage, Error>, Never>?
     private var recordTask: Task<Void, Never>?
     private var criteriaTask: Task<Void, Never>?
+    private var criteriaGeneration = UUID()
     private var indexGeneration = UUID()
     private var recordGeneration = UUID()
     private var countGeneration = UUID()
@@ -90,7 +107,7 @@ final class HistoryWorkspaceModel: ObservableObject {
         onLoadRecord: @escaping @Sendable (UUID) throws -> RecoveryRecord?,
         onPrepareIndex: @escaping @Sendable () throws -> Void = {},
         onHistoryIndexStatus: @escaping @Sendable () throws -> RecoveryHistoryIndexStatus = { .complete },
-        onPrepareIndexBatch: @escaping @Sendable (Int) throws -> RecoveryHistoryIndexPreparation = { _ in
+        onPrepareIndexBatch: @escaping @Sendable (Int, @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation = { _, _ in
             RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
         }
     ) {
@@ -144,6 +161,7 @@ final class HistoryWorkspaceModel: ObservableObject {
     private func startIndexPreparationIfNeeded() {
         indexPreparationGeneration = UUID()
         let generation = indexPreparationGeneration
+        indexPreparationCancelled.set(false)
         criteriaTask?.cancel()
         indexTask?.cancel()
         indexPreparationWorker?.cancel()
@@ -160,59 +178,60 @@ final class HistoryWorkspaceModel: ObservableObject {
         hasMore = false
         let statusLoader = onHistoryIndexStatus
         let batchPreparer = onPrepareIndexBatch
-        let worker = Task.detached(priority: .utility) {
-            Result<RecoveryHistoryIndexPreparation?, Error> {
-                var status = try statusLoader()
-                if status.isComplete { return nil }
-                var combined = RecoveryHistoryIndexPreparation(
-                    journalFilesRead: 0,
-                    hadIndexBefore: true,
-                    usedIndex: false,
-                    trustedIDs: [],
-                    candidateIDs: status.candidateIDs
-                )
+        let worker = Task.detached(priority: .utility) { () -> Result<Void, Error> in
+            await Result {
+                var previousTrusted: Set<UUID> = []
                 while !Task.isCancelled {
-                    let batch = try batchPreparer(Self.pageSize)
-                    combined.journalFilesRead += batch.journalFilesRead
-                    combined.hadIndexBefore = combined.hadIndexBefore && batch.hadIndexBefore
-                    combined.usedIndex = batch.usedIndex
-                    combined.trustedIDs.formUnion(batch.trustedIDs)
-                    combined.candidateIDs.formUnion(batch.candidateIDs)
-                    status = try statusLoader()
-                    if status.isComplete || batch.trustedIDs.isEmpty {
-                        combined.trustedIDs = status.candidateIDs
-                        break
+                    let status = try statusLoader()
+                    if status.isComplete { return }
+                    let batch = try batchPreparer(Self.pageSize) {
+                        Task.isCancelled || self.indexPreparationCancelled.value
                     }
+                    let persisted = try statusLoader()
+                    let combined = RecoveryHistoryIndexPreparation(
+                        journalFilesRead: batch.journalFilesRead,
+                        hadIndexBefore: batch.hadIndexBefore,
+                        usedIndex: batch.usedIndex,
+                        trustedIDs: persisted.trustedIDs,
+                        candidateIDs: persisted.candidateIDs,
+                        isComplete: persisted.isComplete
+                    )
+                    let progressed = combined.trustedIDs.count > previousTrusted.count
+                    await MainActor.run {
+                        if progressed || !persisted.isComplete { self.indexPreparation = combined }
+                        self.isLoadingIndex = !persisted.isComplete
+                        self.indexError = nil
+                    }
+                    if persisted.isComplete || !progressed { return }
+                    previousTrusted = combined.trustedIDs
                 }
-                return combined
             }
         }
         indexPreparationWorker = worker
         indexTask = Task { [weak self] in
             let result = await worker.value
             guard let self, self.indexPreparationGeneration == generation else { return }
-            self.applyIndexPreparation(result)
+            switch result {
+            case .success:
+                self.finishIndexPreparationIfNeeded()
+            case .failure(let error):
+                self.indexPreparation = nil
+                self.isLoadingIndex = false
+                self.indexError = error.localizedDescription
+            }
         }
     }
 
-    private func applyIndexPreparation(_ result: Result<RecoveryHistoryIndexPreparation?, Error>) {
-        switch result {
-        case .success(let preparation):
-            if let preparation, !preparation.isComplete {
-                indexPreparation = preparation
-                isLoadingIndex = false
-                return
-            }
-            indexPreparation = nil
-            isLoadingIndex = false
-            knownRecordIDs.removeAll()
-            pendingRecordUpdates.removeAll()
-            refreshIndex()
-        case .failure(let error):
-            indexPreparation = nil
-            isLoadingIndex = false
-            indexError = error.localizedDescription
+    private func finishIndexPreparationIfNeeded() {
+        guard indexPreparation?.isComplete != false else {
+            if indexPreparation == nil { isLoadingIndex = false }
+            return
         }
+        indexPreparation = nil
+        isLoadingIndex = false
+        knownRecordIDs.removeAll()
+        pendingRecordUpdates.removeAll()
+        schedulePageLoad(delay: 0)
     }
 
     func continueIndexPreparation() {
@@ -224,25 +243,40 @@ final class HistoryWorkspaceModel: ObservableObject {
         guard filter != value else { return }
         criteriaTask?.cancel()
         filter = value
-        if indexPreparation == nil && !isLoadingIndex {
-            startIndexPreparationIfNeeded()
-        }
+        scheduleCriteriaLoad(delay: 0)
     }
 
     func setQuery(_ value: String) {
         guard query != value else { return }
         query = value
         criteriaTask?.cancel()
-        if indexPreparation != nil {
-            indexGeneration = UUID()
-            return
-        }
+        scheduleCriteriaLoad(delay: 180)
+    }
+
+    private func scheduleCriteriaLoad(delay milliseconds: Int) {
+        criteriaGeneration = UUID()
+        let generation = criteriaGeneration
         prepareForNewIndexLoad()
         criteriaTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(180))
-            guard !Task.isCancelled, let self else { return }
-            self.indexGeneration = UUID()
-            self.loadIndex(generation: self.indexGeneration)
+            if milliseconds > 0 { try? await Task.sleep(for: .milliseconds(milliseconds)) }
+            guard !Task.isCancelled, let self, self.criteriaGeneration == generation else { return }
+            if self.indexPreparation != nil {
+                self.isLoadingIndex = false
+                return
+            }
+            self.schedulePageLoad(delay: 0)
+        }
+    }
+
+    private func schedulePageLoad(delay milliseconds: Int) {
+        indexGeneration = UUID()
+        let generation = indexGeneration
+        indexTask?.cancel()
+        indexWorker?.cancel()
+        indexTask = Task { [weak self] in
+            if milliseconds > 0 { try? await Task.sleep(for: .milliseconds(milliseconds)) }
+            guard !Task.isCancelled, let self, self.indexGeneration == generation else { return }
+            self.loadIndex(generation: generation)
         }
     }
 
@@ -318,6 +352,7 @@ final class HistoryWorkspaceModel: ObservableObject {
 
     func refreshIndex() {
         criteriaTask?.cancel()
+        criteriaGeneration = UUID()
         indexPreparationGeneration = UUID()
         indexPreparationWorker?.cancel()
         indexPreparationWorker = nil
@@ -502,6 +537,8 @@ final class HistoryWorkspaceModel: ObservableObject {
     func cancel() {
         indexGeneration = UUID()
         recordGeneration = UUID()
+        criteriaGeneration = UUID()
+        indexPreparationCancelled.set(true)
         indexPreparationGeneration = UUID()
         indexWorker?.cancel()
         indexWorker = nil

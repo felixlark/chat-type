@@ -111,6 +111,7 @@ struct RecoveryHistoryIndexStatus: Sendable, Equatable {
     let isComplete: Bool
     let trustedRecordCount: Int
     let candidateRecordCount: Int
+    var trustedIDs = Set<UUID>()
     var candidateIDs = Set<UUID>()
 
     static let complete = RecoveryHistoryIndexStatus(
@@ -284,7 +285,7 @@ protocol RecoveryRecording: Sendable {
     func record(_ input: RecoveryRecordInput) throws
     @discardableResult func prepareHistoryIndex() throws -> RecoveryHistoryIndexPreparation
     func historyIndexStatus() throws -> RecoveryHistoryIndexStatus
-    @discardableResult func prepareHistoryIndex(limit: Int) throws -> RecoveryHistoryIndexPreparation
+    @discardableResult func prepareHistoryIndex(limit: Int, isCancelled: @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation
     func loadRecent(limit: Int) throws -> [RecoveryRecord]
     func loadPage(offset: Int, limit: Int) throws -> RecoveryRecordPage
     func loadHistoryIndex() throws -> RecoveryHistoryIndex
@@ -304,7 +305,7 @@ extension RecoveryRecording {
 
     func historyIndexStatus() throws -> RecoveryHistoryIndexStatus { .complete }
 
-    @discardableResult func prepareHistoryIndex(limit: Int) throws -> RecoveryHistoryIndexPreparation {
+    @discardableResult func prepareHistoryIndex(limit: Int, isCancelled: @escaping @Sendable () -> Bool = { false }) throws -> RecoveryHistoryIndexPreparation {
         try prepareHistoryIndex()
     }
 
@@ -613,27 +614,30 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             isComplete: trusted.count == candidateIDs.count,
             trustedRecordCount: trusted.count,
             candidateRecordCount: candidateIDs.count,
+            trustedIDs: Set(trusted.keys),
             candidateIDs: candidateIDs
         )
     }
 
-    @discardableResult func prepareHistoryIndex(limit: Int) throws -> RecoveryHistoryIndexPreparation {
-        try prepareHistoryIndex(limit: Optional(max(0, limit)))
+    @discardableResult func prepareHistoryIndex(limit: Int, isCancelled: @escaping @Sendable () -> Bool = { false }) throws -> RecoveryHistoryIndexPreparation {
+        try prepareHistoryIndex(limit: Optional(max(0, limit)), isCancelled: isCancelled)
     }
 
-    private func prepareHistoryIndex(limit: Int?) throws -> RecoveryHistoryIndexPreparation {
+    private func prepareHistoryIndex(limit: Int?, isCancelled: @escaping @Sendable () -> Bool = { false }) throws -> RecoveryHistoryIndexPreparation {
         lock.lock(); defer { lock.unlock() }
         let hadIndexBefore = fileManager.fileExists(atPath: historyTimestampIndexURL.path)
         let before = historyReadStats.indexBuildJournalFilesRead
-        let candidates = try loadHistoryCandidatesUnlocked(limit: limit)
+        let candidates = try loadHistoryCandidatesUnlocked(limit: limit, isCancelled: isCancelled)
+        let persistedTrustedIDs = Set(loadHistoryTimestampIndex().filter { $0.value.timestampIsVerified }.keys)
+        if limit != nil { trustedHistoryTimestamps = persistedTrustedIDs }
+        let completeSet = Set(journalFileEntries().keys).union(legacyHistoryRecordIDs())
         return RecoveryHistoryIndexPreparation(
             journalFilesRead: historyReadStats.indexBuildJournalFilesRead - before,
             hadIndexBefore: hadIndexBefore,
             usedIndex: candidates.allSatisfy { $0.timestampSource == .indexed },
             trustedIDs: trustedHistoryTimestamps,
-            candidateIDs: Set(journalFileEntries().keys).union(legacyHistoryRecordIDs()),
-            isComplete: trustedHistoryTimestamps.count >= journalFileEntries().count
-                + legacyHistoryRecordIDs().count
+            candidateIDs: completeSet,
+            isComplete: trustedHistoryTimestamps == completeSet
         )
     }
 
@@ -845,10 +849,10 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     }
 
     private func loadHistoryCandidatesUnlocked() throws -> [HistoryCandidate] {
-        try loadHistoryCandidatesUnlocked(limit: nil)
+        try loadHistoryCandidatesUnlocked(limit: nil, isCancelled: { false })
     }
 
-    private func loadHistoryCandidatesUnlocked(limit: Int?) throws -> [HistoryCandidate] {
+    private func loadHistoryCandidatesUnlocked(limit: Int?, isCancelled: @escaping @Sendable () -> Bool) throws -> [HistoryCandidate] {
         try Task.checkCancellation()
         let audioDate = try? audioDirectoryURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         let legacyIndexURL = directoryURL.appendingPathComponent("recovery-history.jsonl")
@@ -954,6 +958,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             }
             for url in urls where url.pathExtension.lowercased() == "json" {
                 try Task.checkCancellation()
+                if isCancelled() { throw CancellationError() }
                 guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
                 let modificationDate = journalEntries[id] ?? .distantPast
                 let indexedEntry = indexedTimestamps[id]

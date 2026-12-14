@@ -21,7 +21,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         onLoadHistoryRecord: @escaping @Sendable (UUID) throws -> RecoveryRecord?,
         onPrepareHistoryIndex: @escaping @Sendable () throws -> Void = {},
         onHistoryIndexStatus: @escaping @Sendable () throws -> RecoveryHistoryIndexStatus = { .complete },
-        onPrepareHistoryIndexBatch: @escaping @Sendable (Int) throws -> RecoveryHistoryIndexPreparation = { _ in
+        onPrepareHistoryIndexBatch: @escaping @Sendable (Int, @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation = { _, _ in
             RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
         },
         recoveryDirectoryURL: URL,

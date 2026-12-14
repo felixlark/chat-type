@@ -897,8 +897,8 @@ final class AppCoordinator {
                 onHistoryIndexStatus: { [recoveryReader] in
                     try recoveryReader.historyIndexStatus()
                 },
-                onPrepareHistoryIndexBatch: { [recoveryReader] limit in
-                    try recoveryReader.prepareHistoryIndex(limit: limit)
+                onPrepareHistoryIndexBatch: { [recoveryReader] limit, isCancelled in
+                    try recoveryReader.prepareHistoryIndex(limit: limit, isCancelled: isCancelled)
                 },
                 recoveryDirectoryURL: recoveryRecorder.directoryURL,
                 onRetryRecoveryRecord: { [weak self] record, attemptID in
