@@ -1566,45 +1566,64 @@ func staleCompactionSkipsBaseChangedAfterSnapshotWithNoPatch() throws {
     let indexURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.json")
     let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
     try Data("[]".utf8).write(to: indexURL, options: .atomic)
+    try staleWriter.prepareHistoryIndex()
+    let originalBase = try Data(contentsOf: indexURL)
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let originalRows = try decoder.decode([HistoryTimestampProbe].self, from: originalBase)
+    #expect(originalRows.count == 2)
+
     let addedID = UUID()
     let addedTimestamp = Date(timeIntervalSince1970: 1_800_040_000)
     let source = recordingAudioURL(for: addedID, recoveryURL: fixture.recoveryURL)
-    try freshWriter.record(RecoveryRecordInput(
-        timestamp: addedTimestamp,
-        sourceAudioURL: source,
-        durationMs: 1_000,
-        asrText: "stale snapshot addition",
-        polishText: nil,
-        appName: nil,
-        appBundleIdentifier: nil,
-        outcome: "pasted",
-        errorMessage: nil
-    ))
-    let freshBase = try Data(contentsOf: indexURL)
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .iso8601
-    let freshRows = try decoder.decode([HistoryTimestampProbe].self, from: freshBase)
     let enteredTargetPath = LockedCounter()
-    var probe = RecoveryHistoryIndexIOProbe(beforeCompaction: {
+    let staleSnapshotHadAddedID = ManagedNonisolatedFlag()
+    let fakePatch = Data("{\"id\":\"stale-candidate\",\"timestamp\":\"2023-11-14T22:13:20Z\",\"modificationTime\":621692800,\"timestampIsVerified\":true,\"unreadable\":false,\"sequence\":1}\n".utf8)
+    try Data("[]".utf8).write(to: indexURL, options: .atomic)
+    try fakePatch.write(to: patchURL)
+
+    staleWriter.configureIndexIOProbe(RecoveryHistoryIndexIOProbe(beforeLock: { preLockIDs in
+        if preLockIDs.contains(addedID) { staleSnapshotHadAddedID.set(true) }
+        do {
+            try freshWriter.record(RecoveryRecordInput(
+                timestamp: addedTimestamp,
+                sourceAudioURL: source,
+                durationMs: 1_000,
+                asrText: "stale snapshot addition",
+                polishText: nil,
+                appName: nil,
+                appBundleIdentifier: nil,
+                outcome: "pasted",
+                errorMessage: nil
+            ))
+            try freshWriter.prepareHistoryIndex()
+            let staleID = fixture.sortedIDs[0]
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: 1_800_040_100)],
+                ofItemAtPath: fixture.journalURL(staleID).path
+            )
+            var currentRows = try JSONSerialization.jsonObject(with: Data(contentsOf: indexURL)) as? [[String: Any]] ?? []
+            if let position = currentRows.firstIndex(where: { ($0["id"] as? String) == staleID.uuidString }) {
+                currentRows[position]["modificationTime"] = Date(timeIntervalSince1970: 1_800_040_100).timeIntervalSinceReferenceDate
+            }
+            try JSONSerialization.data(withJSONObject: currentRows).write(to: indexURL, options: .atomic)
+            try? FileManager.default.removeItem(at: patchURL)
+        } catch {
+            Issue.record(error)
+        }
+    }, beforeCompaction: {
         enteredTargetPath.increment()
-        try? freshBase.write(to: indexURL, options: .atomic)
-        try? FileManager.default.removeItem(at: patchURL)
-    })
-    staleWriter.configureIndexIOProbe(probe)
-    var staleEntry = try JSONSerialization.jsonObject(with: freshBase) as? [[String: Any]] ?? []
-    let staleID = fixture.sortedIDs[0]
-    if let position = staleEntry.firstIndex(where: { ($0["id"] as? String) == staleID.uuidString }) {
-        staleEntry[position]["modificationTime"] = 621_692_800.0
-    }
-    try JSONSerialization.data(withJSONObject: staleEntry).write(to: indexURL, options: .atomic)
-    _ = try staleWriter.prepareHistoryIndex()
+    }))
+    _ = try staleWriter.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    #expect(!staleSnapshotHadAddedID.current)
+    let freshBase = try Data(contentsOf: indexURL)
+    #expect((try? Data(contentsOf: patchURL)) == nil)
     let status = try RecoveryStore(directoryURL: fixture.recoveryURL).historyIndexStatus()
-    probe = staleWriter.indexIOProbeSnapshot()
     #expect(enteredTargetPath.value >= 1)
-    #expect(probe.compactionReadCount >= 1)
+    #expect(staleWriter.indexIOProbeSnapshot().compactionReadCount >= 1)
     #expect(status.isComplete)
     let rows = try decoder.decode([HistoryTimestampProbe].self, from: Data(contentsOf: indexURL))
-    #expect(rows.count >= freshRows.count)
+    #expect(rows.count == 3)
     let added = try #require(rows.first { $0.id == addedID })
     #expect(added.timestamp == addedTimestamp)
     let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
@@ -1612,6 +1631,7 @@ func staleCompactionSkipsBaseChangedAfterSnapshotWithNoPatch() throws {
     #expect(reopened.historyReadStatsSnapshot().indexBuildJournalFilesRead == 0)
     let page = try reopened.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "stale snapshot addition")
     #expect(page.records.first?.id == addedID)
+    _ = freshBase
 }
 
 @Test

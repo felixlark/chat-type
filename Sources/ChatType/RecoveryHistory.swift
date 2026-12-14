@@ -104,6 +104,7 @@ struct RecoveryHistoryReadStats: Sendable, Equatable {
 }
 
 struct RecoveryHistoryIndexIOProbe: Sendable {
+    var beforeLock: (@Sendable (Set<UUID>) -> Void)?
     var beforeCompaction: (@Sendable () -> Void)?
     var afterBaseRead: (@Sendable () -> Void)?
     var compactionReadCount = 0
@@ -1395,6 +1396,11 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
     private func saveHistoryTimestampIndex(_ entries: [UUID: HistoryTimestampEntry], synchronize: Bool = true) {
         let started = ProcessingTiming.now()
+        let preLockIDs = Set(entries.keys)
+        let preLockBase = try? Data(contentsOf: historyTimestampIndexURL)
+        historyReadStats.indexReads += 1
+        historyReadStats.indexBytesRead += preLockBase?.count ?? 0
+        if let beforeLock = indexIOProbe.beforeLock { beforeLock(preLockIDs) }
         do {
             try withRequiredPatchLock {
                 if let beforeCompaction = indexIOProbe.beforeCompaction {
@@ -1421,11 +1427,28 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
                 let patchExists = fileManager.fileExists(atPath: historyTimestampPatchURL.path)
                 guard patchExists else {
-                    // The caller's snapshot may predate another instance's committed
-                    // base. Re-read under the lock and skip a changed version instead
-                    // of overwriting newer rows with stale entries.
-                    guard (try? Data(contentsOf: historyTimestampIndexURL)) == baseData else { return }
-                    guard let mergedData = try? timestampIndexEncoder.encode(Array(entries.values)),
+                    let knownFiles = journalFileEntries()
+                    let legacyIDs = legacyHistoryRecordIDs()
+                    var merged = entries
+                    if let baseData {
+                        guard let currentBase = try? timestampIndexDecoder.decode([HistoryTimestampEntry].self, from: baseData) else { return }
+                        historyReadStats.indexDecodes += 1
+                        if preLockBase != baseData {
+                            for entry in currentBase
+                                where Self.timestampEntryIsValid(entry, knownFiles: knownFiles, legacyIDs: legacyIDs) {
+                                merged[entry.id] = entry
+                            }
+                        }
+                    }
+                    for id in merged.keys where
+                        !Self.timestampEntryIsValid(merged[id]!, knownFiles: knownFiles, legacyIDs: legacyIDs) {
+                        merged.removeValue(forKey: id)
+                    }
+                    let verifiedBase = try? Data(contentsOf: historyTimestampIndexURL)
+                    historyReadStats.indexReads += 1
+                    historyReadStats.indexBytesRead += verifiedBase?.count ?? 0
+                    guard verifiedBase == baseData else { return }
+                    guard let mergedData = try? timestampIndexEncoder.encode(Array(merged.values)),
                           (try? mergedData.write(to: historyTimestampIndexURL, options: .atomic)) != nil else { return }
                     historyReadStats.indexWrites += 1
                     historyReadStats.indexBytesWritten += mergedData.count
