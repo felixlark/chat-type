@@ -443,14 +443,53 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         return try body()
     }
 
-    private func synchronizePatchSequenceUnlocked() {
-        guard let data = try? Data(contentsOf: historyTimestampPatchURL),
-              let text = String(data: data, encoding: .utf8) else { return }
-        historyReadStats.indexReads += 1
-        historyReadStats.indexBytesRead += data.count
-        for line in text.split(separator: "\n") {
-            guard let patch = try? timestampIndexDecoder.decode(HistoryTimestampPatch.self, from: Data(line.utf8)) else { continue }
-            timestampPatchSequence = max(timestampPatchSequence, patch.sequence)
+    struct PatchTailState {
+        var lastSequence: Int?
+        var lastByte: UInt8?
+        var reads: Int = 0
+        var bytesRead: Int = 0
+        var decodes: Int = 0
+    }
+
+    func patchTailStateUnlocked() throws -> PatchTailState {
+        guard fileManager.fileExists(atPath: historyTimestampPatchURL.path) else {
+            return PatchTailState(lastSequence: nil, lastByte: nil)
+        }
+        let handle = try FileHandle(forReadingFrom: historyTimestampPatchURL)
+        defer { try? handle.close() }
+        let size = try handle.seekToEnd()
+        guard size > 0 else { return PatchTailState(lastSequence: nil, lastByte: nil) }
+        var length = Int(min(size, UInt64(512)))
+        var data = Data()
+        var state = PatchTailState(lastSequence: nil, lastByte: nil)
+        while true {
+            try handle.seek(toOffset: size - UInt64(length))
+            data = try handle.read(upToCount: length) ?? Data()
+            state.reads += 1
+            state.bytesRead += data.count
+            if data.contains(0x0A) || length >= Int(size) || length >= 4_096 { break }
+            length = min(Int(size), length * 2)
+        }
+        guard let lastByte = data.last else { return state }
+        state.lastByte = lastByte
+        let lines = data.split(separator: 0x0A, omittingEmptySubsequences: false)
+        for line in lines.dropLast().reversed() where !line.isEmpty {
+            state.decodes += 1
+            if let patch = try? timestampIndexDecoder.decode(HistoryTimestampPatch.self, from: Data(line)) {
+                state.lastSequence = patch.sequence
+                return state
+            }
+        }
+        return state
+    }
+
+    private func synchronizePatchSequenceUnlocked() throws {
+        let tail = try patchTailStateUnlocked()
+        historyReadStats.indexReads += tail.reads
+        historyReadStats.indexBytesRead += tail.bytesRead
+        historyReadStats.indexDecodes += tail.decodes
+        if let sequence = tail.lastSequence {
+            timestampPatchSequence = max(timestampPatchSequence, sequence)
         }
     }
     private let logger = Logger(subsystem: AppIdentity.loggingSubsystem, category: "Recovery")
@@ -569,7 +608,11 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         let previous: RecoveryRecord?
         if let ownedID, fileManager.fileExists(atPath: journalDirectoryURL.appendingPathComponent("\(ownedID.uuidString).json").path) {
             previous = try readJournal(journalDirectoryURL.appendingPathComponent("\(ownedID.uuidString).json"), expectedID: ownedID)
-        } else { previous = try loadAllUnlocked().first { $0.id == ownedID } }
+        } else if let ownedID {
+            previous = try? readJournal(journalDirectoryURL.appendingPathComponent("\(ownedID.uuidString).json"), expectedID: ownedID)
+        } else {
+            previous = nil
+        }
         let id = ownedID ?? UUID()
         let audioFileName = "\(id.uuidString).wav"
         let destinationURL = audioDirectoryURL.appendingPathComponent(audioFileName)
@@ -1252,7 +1295,6 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         let legacyIDs = legacyHistoryRecordIDs()
         var candidates: [UUID: HistoryTimestampEntry] = [:]
         var existingSequence = 0
-        var conflictingIDs = Set<UUID>()
         var unreadableByID: [UUID: HistoryTimestampEntry] = [:]
         var entriesByID: [UUID: [HistoryTimestampEntry]] = [:]
         for entry in entries {
@@ -1285,22 +1327,6 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 else { unreadableByID.removeValue(forKey: patch.id) }
             }
         }
-        var revalidated: [UUID: HistoryTimestampEntry] = [:]
-        let journalURLs = journalFileEntriesWithURLs().urls
-        for id in conflictingIDs {
-            guard let url = journalURLs.first(where: { $0.deletingPathExtension().lastPathComponent == id.uuidString }) else { continue }
-            let check = historyTimestampAndReadiness(from: url)
-            guard let timestamp = check.timestamp, !check.unreadable else { continue }
-            let modification = knownFiles[id] ?? .distantPast
-            revalidated[id] = HistoryTimestampEntry(
-                id: id,
-                timestamp: timestamp,
-                modificationDate: modification,
-                timestampIsVerified: true,
-                unreadable: false
-            )
-        }
-        for (id, entry) in revalidated { candidates[id] = entry }
         for (id, entry) in unreadableByID where knownFiles[id] == entry.modificationDate {
             candidates[id] = entry
         }
@@ -1317,14 +1343,32 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
     private func saveHistoryTimestampIndex(_ entries: [UUID: HistoryTimestampEntry], synchronize: Bool = true) {
         let started = ProcessingTiming.now()
-        guard let data = try? timestampIndexEncoder.encode(Array(entries.values)),
-              (try? data.write(to: historyTimestampIndexURL, options: .atomic)) != nil else { return }
-        historyReadStats.indexWrites += 1
-        historyReadStats.indexBytesWritten += data.count
+        guard (try? timestampIndexEncoder.encode(Array(entries.values))) != nil else { return }
+        do {
+            try withPatchLock {
+                var merged = entries
+                if let patchData = try? Data(contentsOf: historyTimestampPatchURL) {
+                    historyReadStats.indexReads += 1
+                    historyReadStats.indexBytesRead += patchData.count
+                    historyReadStats.indexDecodes += 1
+                    for line in String(data: patchData, encoding: .utf8)?.split(separator: "\n") ?? [] {
+                        guard let patch = try? timestampIndexDecoder.decode(HistoryTimestampPatch.self, from: Data(line.utf8)) else { continue }
+                        timestampPatchSequence = max(timestampPatchSequence, patch.sequence)
+                        if merged[patch.id] != patch.entry { merged[patch.id] = patch.entry }
+                    }
+                }
+                guard let mergedData = try? timestampIndexEncoder.encode(Array(merged.values)),
+                      (try? mergedData.write(to: historyTimestampIndexURL, options: .atomic)) != nil else { return }
+                historyReadStats.indexWrites += 1
+                historyReadStats.indexBytesWritten += mergedData.count
+                try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyTimestampIndexURL.path)
+                if synchronize { try? Self.synchronize(historyTimestampIndexURL) }
+                try? fileManager.removeItem(at: historyTimestampPatchURL)
+            }
+        } catch {
+            return
+        }
         historyReadStats.indexMilliseconds += Int(ProcessingTiming.milliseconds(since: started))
-        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyTimestampIndexURL.path)
-        try? fileManager.removeItem(at: historyTimestampPatchURL)
-        if synchronize { try? Self.synchronize(historyTimestampIndexURL) }
     }
 
     private func appendTimestampEntries(_ entries: [HistoryTimestampEntry]) {
@@ -1332,16 +1376,23 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             if !fileManager.fileExists(atPath: historyTimestampPatchURL.path) {
                 fileManager.createFile(atPath: historyTimestampPatchURL.path, contents: Data(), attributes: [.posixPermissions: 0o600])
             }
-            synchronizePatchSequenceUnlocked()
-            let tail = try? Data(contentsOf: historyTimestampPatchURL)
-            historyReadStats.indexReads += 1
-            historyReadStats.indexBytesRead += tail?.count ?? 0
-            let needsNewline: Bool
-            if let last = tail?.last { needsNewline = last != 0x0A } else { needsNewline = false }
+            if !fileManager.fileExists(atPath: historyTimestampIndexURL.path) {
+                guard let data = try? timestampIndexEncoder.encode([HistoryTimestampEntry]()),
+                      (try? data.write(to: historyTimestampIndexURL, options: .atomic)) != nil else { return }
+                historyReadStats.indexWrites += 1
+                historyReadStats.indexBytesWritten += data.count
+                historyReadStats.indexBytesNetGrowth += data.count
+                try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyTimestampIndexURL.path)
+            }
+            try synchronizePatchSequenceUnlocked()
+            let tail = try patchTailStateUnlocked()
+            historyReadStats.indexReads += tail.reads
+            historyReadStats.indexBytesRead += tail.bytesRead
+            historyReadStats.indexDecodes += tail.decodes
             guard let handle = try? FileHandle(forWritingTo: historyTimestampPatchURL) else { return }
             defer { try? handle.close() }
             try? handle.seek(toOffset: handle.seekToEnd())
-            if needsNewline {
+            if let last = tail.lastByte, last != 0x0A {
                 _ = try? handle.write(contentsOf: Data([0x0A]))
                 historyReadStats.indexWrites += 1
                 historyReadStats.indexBytesWritten += 1
@@ -1359,8 +1410,16 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 )
                 appendPatchLocked(patch, handle: handle)
             }
+            preparationEntries = mergePreparedEntries(entries, into: preparationEntries)
             try? Self.synchronize(historyTimestampPatchURL)
         }
+    }
+
+    private func mergePreparedEntries(_ entries: [HistoryTimestampEntry], into current: [UUID: HistoryTimestampEntry]?) -> [UUID: HistoryTimestampEntry] {
+        var merged = current ?? [:]
+        for entry in entries { merged[entry.id] = entry }
+        trustedHistoryTimestamps = Set(merged.filter { $0.value.timestampIsVerified || $0.value.unreadable }.keys)
+        return merged
     }
 
     private func nextTimestampPatchSequence() -> Int {
@@ -1371,25 +1430,14 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     private func indexHistoryTimestamp(id: UUID, timestamp: Date) {
         let url = journalDirectoryURL.appendingPathComponent("\(id.uuidString).json")
         let modificationDate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-        if !fileManager.fileExists(atPath: historyTimestampIndexURL.path) {
-            guard let data = try? timestampIndexEncoder.encode([HistoryTimestampEntry]()),
-                  (try? data.write(to: historyTimestampIndexURL, options: .atomic)) != nil else { return }
-            historyReadStats.indexWrites += 1
-            historyReadStats.indexBytesWritten += data.count
-            historyReadStats.indexBytesNetGrowth += data.count
-            try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyTimestampIndexURL.path)
-        }
-        timestampPatchSequence += 1
-        let effectiveTimestamp = timestamp
         let patch = HistoryTimestampPatch(
             id: id,
-            timestamp: effectiveTimestamp,
+            timestamp: timestamp,
             modificationTime: modificationDate.timeIntervalSinceReferenceDate,
             timestampIsVerified: true,
             unreadable: false,
-            sequence: timestampPatchSequence
+            sequence: 0
         )
-        appendHistoryTimestampPatch(patch)
         unreadableJournalIDs.remove(id)
         if let position = historyCandidateCache?.candidates.firstIndex(where: { $0.id == id }) {
             historyCandidateCache?.candidates[position].timestamp = timestamp
@@ -1398,41 +1446,56 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         }
         let signature = "\(id.uuidString)-\(modificationDate.timeIntervalSinceReferenceDate)"
         historyCandidateCache?.indexSignature.insert(signature)
+        try? withPatchLock {
+            if !fileManager.fileExists(atPath: historyTimestampIndexURL.path),
+               let data = try? timestampIndexEncoder.encode([HistoryTimestampEntry]()),
+               (try? data.write(to: historyTimestampIndexURL, options: .atomic)) != nil {
+                historyReadStats.indexWrites += 1
+                historyReadStats.indexBytesWritten += data.count
+                historyReadStats.indexBytesNetGrowth += data.count
+                try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyTimestampIndexURL.path)
+            }
+            appendHistoryTimestampPatchUnlocked(patch)
+        }
     }
 
     private func appendHistoryTimestampPatch(_ patch: HistoryTimestampPatch) {
         let started = ProcessingTiming.now()
         try? withPatchLock {
-            synchronizePatchSequenceUnlocked()
-            let tail = try? Data(contentsOf: historyTimestampPatchURL)
-            historyReadStats.indexReads += 1
-            historyReadStats.indexBytesRead += tail?.count ?? 0
-            if !fileManager.fileExists(atPath: historyTimestampPatchURL.path) {
-                guard fileManager.createFile(
-                    atPath: historyTimestampPatchURL.path,
-                    contents: nil,
-                    attributes: [.posixPermissions: 0o600]
-                ) else { return }
-            }
-            guard let handle = try? FileHandle(forWritingTo: historyTimestampPatchURL) else { return }
-            defer { try? handle.close() }
-            if let last = tail?.last, last != 0x0A {
-                try? handle.seek(toOffset: handle.seekToEnd())
-                if (try? handle.write(contentsOf: Data([0x0A]))) != nil {
-                    historyReadStats.indexWrites += 1
-                    historyReadStats.indexBytesWritten += 1
-                    historyReadStats.indexBytesNetGrowth += 1
-                }
-            } else {
-                try? handle.seek(toOffset: handle.seekToEnd())
-            }
-            var entry = patch
-            timestampPatchSequence += 1
-            entry.sequence = timestampPatchSequence
-            appendPatchLocked(entry, handle: handle)
-            try? Self.synchronize(historyTimestampPatchURL)
+            appendHistoryTimestampPatchUnlocked(patch)
         }
         historyReadStats.indexMilliseconds += Int(ProcessingTiming.milliseconds(since: started))
+    }
+
+    private func appendHistoryTimestampPatchUnlocked(_ patch: HistoryTimestampPatch) {
+        try? synchronizePatchSequenceUnlocked()
+        let tail = try? patchTailStateUnlocked()
+        historyReadStats.indexReads += tail?.reads ?? 0
+        historyReadStats.indexBytesRead += tail?.bytesRead ?? 0
+        historyReadStats.indexDecodes += tail?.decodes ?? 0
+        if !fileManager.fileExists(atPath: historyTimestampPatchURL.path) {
+            guard fileManager.createFile(
+                atPath: historyTimestampPatchURL.path,
+                contents: nil,
+                attributes: [.posixPermissions: 0o600]
+            ) else { return }
+        }
+        guard let handle = try? FileHandle(forWritingTo: historyTimestampPatchURL) else { return }
+        defer { try? handle.close() }
+        if let last = tail?.lastByte, last != 0x0A {
+            try? handle.seek(toOffset: handle.seekToEnd())
+            guard (try? handle.write(contentsOf: Data([0x0A]))) != nil else { return }
+            historyReadStats.indexWrites += 1
+            historyReadStats.indexBytesWritten += 1
+            historyReadStats.indexBytesNetGrowth += 1
+        } else {
+            try? handle.seek(toOffset: handle.seekToEnd())
+        }
+        var entry = patch
+        timestampPatchSequence += 1
+        entry.sequence = timestampPatchSequence
+        appendPatchLocked(entry, handle: handle)
+        try? Self.synchronize(historyTimestampPatchURL)
     }
 
     private func appendPatchLocked(_ patch: HistoryTimestampPatch, handle: FileHandle) {

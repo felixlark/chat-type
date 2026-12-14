@@ -1223,7 +1223,8 @@ func largePatchAppendMeasuresRealAndNetBytes() throws {
     let lengthAfter = try Data(contentsOf: patchURL).count
     print("MANY_PATCH_UPDATE lengthBefore=\(lengthBefore) lengthAfter=\(lengthAfter) bytesRead=\(after.indexBytesRead - before.indexBytesRead) bytesWritten=\(after.indexBytesWritten - before.indexBytesWritten) netGrowth=\(after.indexBytesNetGrowth - before.indexBytesNetGrowth)")
     #expect(lengthAfter > lengthBefore)
-    #expect(after.indexBytesRead - before.indexBytesRead == lengthBefore * 2)
+    let tailBytesRead = after.indexBytesRead - before.indexBytesRead
+    #expect(tailBytesRead > 0 && tailBytesRead < lengthBefore)
     #expect(after.indexBytesWritten - before.indexBytesWritten == lengthAfter - lengthBefore)
 }
 
@@ -1234,14 +1235,17 @@ func concurrentStoresAppendCompletePatchLines() throws {
     let first = RecoveryStore(directoryURL: fixture.recoveryURL)
     let second = RecoveryStore(directoryURL: fixture.recoveryURL)
     let group = DispatchGroup()
+    let failureCount = LockedCounter()
+    let generatedIDs: [UUID] = (0..<40).map { _ in UUID() }
     for index in 0..<40 {
         let store = index.isMultiple(of: 2) ? first : second
-        let id = UUID()
+        let id = generatedIDs[index]
         let source = recordingAudioURL(for: id, recoveryURL: fixture.recoveryURL)
+        try Data("wav".utf8).write(to: source)
         group.enter()
         DispatchQueue.global().async {
             defer { group.leave() }
-            try? store.record(RecoveryRecordInput(
+            do { try store.record(RecoveryRecordInput(
                 timestamp: Date(timeIntervalSince1970: 1_800_000_000 + Double(index)),
                 sourceAudioURL: source,
                 durationMs: 1_000,
@@ -1251,19 +1255,124 @@ func concurrentStoresAppendCompletePatchLines() throws {
                 appBundleIdentifier: nil,
                 outcome: "pasted",
                 errorMessage: nil
-            ))
+            )) } catch { failureCount.increment() }
         }
     }
     group.wait()
+    let journalCount = try FileManager.default.contentsOfDirectory(at: fixture.recoveryURL.appendingPathComponent("Records"), includingPropertiesForKeys: nil).filter { $0.pathExtension == "json" }.count
+    print("CONCURRENT_PATCH failures=\(failureCount.value) writesFirst=\(first.persistenceStats().recordCalls) writesSecond=\(second.persistenceStats().recordCalls) journals=\(journalCount)")
+    #expect(failureCount.value == 0)
 
     let data = try Data(contentsOf: fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl"))
     let lines = try #require(String(data: data, encoding: .utf8)).split(separator: "\n")
     let uniqueIDs = Set(lines.compactMap { line in
         (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])?["id"] as? String
     })
+    let journalIDs = Set(try FileManager.default.contentsOfDirectory(
+        at: fixture.recoveryURL.appendingPathComponent("Records"),
+        includingPropertiesForKeys: nil
+    ).compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
     print("CONCURRENT_PATCH lines=\(lines.count) uniqueIDs=\(uniqueIDs.count)")
-    #expect(lines.count >= 39)
+    #expect(journalIDs.isSuperset(of: generatedIDs))
+    #expect(uniqueIDs.isSuperset(of: journalIDs.subtracting(fixture.sortedIDs).map(\.uuidString)))
     for line in lines { #expect((try? JSONSerialization.jsonObject(with: Data(line.utf8))) != nil) }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    func increment() { lock.lock(); defer { lock.unlock() }; count += 1 }
+}
+
+@Test
+func concurrentRecordingAndBackfillKeepCompleteIndex() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
+    defer { fixture.remove() }
+    let reader = fixture.store
+    let writer = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let generatedIDs: [UUID] = (0..<40).map { _ in UUID() }
+    let expectedIDs = Set(generatedIDs)
+    for (index, id) in generatedIDs.enumerated() {
+        let source = recordingAudioURL(for: id, recoveryURL: fixture.recoveryURL)
+        try writer.record(RecoveryRecordInput(
+            timestamp: Date(timeIntervalSince1970: 1_800_000_000 + Double(index)),
+            sourceAudioURL: source,
+            durationMs: 1_000,
+            asrText: "concurrent mixed \(index)",
+            polishText: nil,
+            appName: nil,
+            appBundleIdentifier: nil,
+            outcome: "pasted",
+            errorMessage: nil
+        ))
+    }
+
+    let backfillFailureCount = LockedCounter()
+    let appendFailureCount = LockedCounter()
+    let group = DispatchGroup()
+    let journalURLs = generatedIDs.map { fixture.journalURL($0) }
+    let liveIDs: [UUID] = (0..<20).map { _ in UUID() }
+    for (index, id) in liveIDs.enumerated() {
+        let source = recordingAudioURL(for: id, recoveryURL: fixture.recoveryURL)
+        group.enter()
+        DispatchQueue.global().async {
+            defer { group.leave() }
+            do { try writer.record(RecoveryRecordInput(
+                timestamp: Date(timeIntervalSince1970: 1_800_001_000 + Double(index)),
+                sourceAudioURL: source,
+                durationMs: 1_000,
+                asrText: "concurrent updated \(index)",
+                polishText: nil,
+                appName: nil,
+                appBundleIdentifier: nil,
+                outcome: "pasted",
+                errorMessage: nil
+            )) } catch { appendFailureCount.increment() }
+        }
+    }
+    group.wait()
+    for (batchIndex, batch) in stride(from: 0, to: journalURLs.count, by: 4).enumerated() {
+        do {
+            _ = try reader.prepareHistoryIndexBatch(
+                urls: Array(journalURLs[batch..<min(batch + 4, journalURLs.count)])
+            )
+            if batchIndex == 0 {
+                let source = recordingAudioURL(for: UUID(), recoveryURL: fixture.recoveryURL)
+                try writer.record(RecoveryRecordInput(
+                    timestamp: Date(timeIntervalSince1970: 1_800_002_000),
+                    sourceAudioURL: source,
+                    durationMs: 1_000,
+                    asrText: "appended after first backfill batch",
+                    polishText: nil,
+                    appName: nil,
+                    appBundleIdentifier: nil,
+                    outcome: "pasted",
+                    errorMessage: nil
+                ))
+            }
+        } catch { backfillFailureCount.increment() }
+    }
+    #expect(backfillFailureCount.value == 0)
+    #expect(appendFailureCount.value == 0)
+
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let status = try reopened.historyIndexStatus()
+    #expect(status.trustedIDs.isSuperset(of: expectedIDs))
+    #expect(status.trustedIDs.isSuperset(of: Set(liveIDs)))
+    let missingJournalIDs = Set(journalURLs.compactMap { url in
+        UUID(uuidString: url.deletingPathExtension().lastPathComponent)
+    }).subtracting(status.trustedIDs)
+    #expect(missingJournalIDs.isEmpty)
+    var seen: Set<UUID> = []
+    var cursor: RecoveryHistoryPageCursor?
+    for _ in 0..<20 {
+        let page = try reopened.loadHistoryPage(limit: 10, after: cursor, filter: .all, query: "")
+        seen.formUnion(page.records.map(\.id))
+        cursor = page.nextCursor
+        if cursor == nil { break }
+    }
+    #expect(seen.isSuperset(of: expectedIDs.union(Set(liveIDs))))
 }
 
 @Test
