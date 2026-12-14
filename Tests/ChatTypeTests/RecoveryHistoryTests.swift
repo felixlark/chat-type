@@ -1550,6 +1550,93 @@ private final class ManagedNonisolatedFlag: @unchecked Sendable {
     }
 }
 
+
+@Test
+func mixedArchiveSortsByJournalTimeAcrossBatchesAndAfterReopen() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 12)
+    defer { fixture.remove() }
+    let legacy = fixture.recoveryURL.appendingPathComponent("recovery-history.jsonl")
+    var lines: [String] = []
+    let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+    for (index, id) in fixture.sortedIDs.enumerated() {
+        let legacyRecord = RecoveryRecord(id: id, timestamp: Date(timeIntervalSince1970: 1_600_000_000 + Double(index)), audioFileName: "\(id.uuidString).wav", audioDurationMs: 1_000, asrText: "legacy \(index)", polishText: nil, appName: nil, appBundleIdentifier: nil, outcome: "pasted", errorMessage: nil)
+        lines.append(String(data: try encoder.encode(legacyRecord), encoding: .utf8)!)
+        let journalRecord = RecoveryRecord(id: id, timestamp: fixture.recordTimestamp(index: index), audioFileName: "\(id.uuidString).wav", audioDurationMs: 1_000, asrText: "journal \(index)", polishText: nil, appName: nil, appBundleIdentifier: nil, outcome: "pasted", errorMessage: nil)
+        try encoder.encode(journalRecord).write(to: fixture.journalURL(id))
+    }
+    try lines.joined(separator: "\n").write(to: legacy, atomically: true, encoding: .utf8)
+    var cursor: RecoveryHistoryPageCursor?
+    var ids: [UUID] = []
+    for _ in 0..<20 {
+        let page = try fixture.store.loadHistoryPage(limit: 10, after: cursor, filter: .all, query: "")
+        ids.append(contentsOf: page.records.map(\.id))
+        cursor = page.nextCursor
+        if cursor == nil { break }
+    }
+    #expect(ids == fixture.sortedIDs.reversed())
+    #expect(try fixture.store.historyIndexStatus().isComplete)
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let reopenedPage = try reopened.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    #expect(reopenedPage.records.map(\.id) == Array(fixture.sortedIDs.reversed().prefix(10)))
+}
+
+@Test @MainActor
+func indexBackfillRecoversAfterWriteFailure() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 3)
+    defer { fixture.remove() }
+    let allowWrites = ManagedNonisolatedFlagBox()
+    let workspace = HistoryWorkspaceModel(
+        recoveryDirectoryURL: fixture.recoveryURL,
+        onLoadPage: { limit, cursor, filter, query in try fixture.store.loadHistoryPage(limit: limit, after: cursor, filter: filter, query: query) },
+        onLoadRecord: { id in try fixture.store.loadRecord(id: id) },
+        onPrepareIndex: { _ = try fixture.store.prepareHistoryIndex() },
+        onHistoryIndexStatus: { try fixture.store.historyIndexStatus() },
+        onPrepareIndexBatch: { limit, _ in
+            guard allowWrites.current else { throw RecorderError.recordingStorageFailed("write failed") }
+            return try fixture.store.prepareHistoryIndex(limit: limit)
+        }
+    )
+    defer { workspace.cancel() }
+    workspace.activate()
+    await waitForHistoryCondition { workspace.indexError != nil || !workspace.isLoadingIndex }
+    #expect(workspace.indexError != nil)
+    #expect(!workspace.isLoadingIndex)
+    allowWrites.set(true)
+    workspace.continueIndexPreparation()
+    await waitForHistoryCondition { workspace.index.records.count == 3 && workspace.indexPreparation == nil }
+    #expect(try fixture.store.historyIndexStatus().isComplete)
+}
+
+@Test @MainActor
+func cancelledIndexPreparationDoesNotPublishStaleProgress() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 25)
+    defer { fixture.remove() }
+    let workspace = HistoryWorkspaceModel(
+        recoveryDirectoryURL: fixture.recoveryURL,
+        onLoadPage: { limit, cursor, filter, query in try fixture.store.loadHistoryPage(limit: limit, after: cursor, filter: filter, query: query) },
+        onLoadRecord: { id in try fixture.store.loadRecord(id: id) },
+        onPrepareIndex: { _ = try fixture.store.prepareHistoryIndex() },
+        onHistoryIndexStatus: { try fixture.store.historyIndexStatus() },
+        onPrepareIndexBatch: { limit, isCancelled in try fixture.store.prepareHistoryIndex(limit: limit, isCancelled: isCancelled) }
+    )
+    defer { workspace.cancel() }
+    workspace.activate()
+    await waitForHistoryCondition { workspace.indexPreparation != nil }
+    let generation = workspace.indexPreparation
+    workspace.cancel()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(workspace.indexPreparation == nil || workspace.indexPreparation == generation)
+    #expect(!workspace.isLoadingIndex)
+}
+
+
+private final class ManagedNonisolatedFlagBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = false
+    func set(_ value: Bool) { lock.lock(); defer { lock.unlock() }; stored = value }
+    var current: Bool { lock.lock(); defer { lock.unlock() }; return stored }
+}
+
 private final class CounterBox: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0

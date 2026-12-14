@@ -894,14 +894,11 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
         for record in legacyRecords.values {
             let id = record.id
-            if let indexedEntry = indexedTimestamps[id], indexedEntry.timestampIsVerified,
-               indexedEntry.modificationDate == .distantPast, journalEntries[id] == nil {
-                continue
-            }
+            guard journalEntries[id] == nil else { continue }
             let entry = HistoryTimestampEntry(
                 id: id,
                 timestamp: record.timestamp,
-                modificationDate: journalEntries[id] ?? .distantPast,
+                modificationDate: .distantPast,
                 timestampIsVerified: true,
                 unreadable: false
             )

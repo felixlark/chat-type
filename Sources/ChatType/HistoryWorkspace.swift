@@ -52,6 +52,8 @@ private final class ManagedNonisolatedFlag: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return stored
     }
+
+    var current: Bool { value }
 }
 
 @MainActor
@@ -80,7 +82,7 @@ final class HistoryWorkspaceModel: ObservableObject {
     private let onHistoryIndexStatus: @Sendable () throws -> RecoveryHistoryIndexStatus
     private let onPrepareIndexBatch: @Sendable (Int, @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation
     private let onLoadRecord: @Sendable (UUID) throws -> RecoveryRecord?
-    private var indexPreparationWorker: Task<Result<Void, Error>, Never>?
+    private var indexPreparationWorker: Task<Result<RecoveryHistoryIndexPreparation?, Error>, Never>?
     private var indexWorker: Task<Result<RecoveryHistoryIndexPage, Error>, Never>?
     private var indexPreparationGeneration = UUID()
     private let indexPreparationCancelled = ManagedNonisolatedFlag()
@@ -159,8 +161,8 @@ final class HistoryWorkspaceModel: ObservableObject {
     }
 
     private func startIndexPreparationIfNeeded() {
-        indexPreparationGeneration = UUID()
-        let generation = indexPreparationGeneration
+        let generation = UUID()
+        indexPreparationGeneration = generation
         indexPreparationCancelled.set(false)
         criteriaTask?.cancel()
         indexTask?.cancel()
@@ -178,14 +180,15 @@ final class HistoryWorkspaceModel: ObservableObject {
         hasMore = false
         let statusLoader = onHistoryIndexStatus
         let batchPreparer = onPrepareIndexBatch
-        let worker = Task.detached(priority: .utility) { () -> Result<Void, Error> in
-            await Result {
+        let worker = Task.detached(priority: .utility) { () -> Result<RecoveryHistoryIndexPreparation?, Error> in
+            do {
                 var previousTrusted: Set<UUID> = []
+                var lastPreparation: RecoveryHistoryIndexPreparation?
                 while !Task.isCancelled {
                     let status = try statusLoader()
-                    if status.isComplete { return }
+                    if status.isComplete { return .success(nil) }
                     let batch = try batchPreparer(Self.pageSize) {
-                        Task.isCancelled || self.indexPreparationCancelled.value
+                        Task.isCancelled || self.indexPreparationCancelled.current
                     }
                     let persisted = try statusLoader()
                     let combined = RecoveryHistoryIndexPreparation(
@@ -196,15 +199,22 @@ final class HistoryWorkspaceModel: ObservableObject {
                         candidateIDs: persisted.candidateIDs,
                         isComplete: persisted.isComplete
                     )
-                    let progressed = combined.trustedIDs.count > previousTrusted.count
+                    lastPreparation = combined
                     await MainActor.run {
-                        if progressed || !persisted.isComplete { self.indexPreparation = combined }
+                        guard self.indexPreparationGeneration == generation else { return }
+                        if Task.isCancelled || self.indexPreparationCancelled.current { return }
+                        self.indexPreparation = combined
                         self.isLoadingIndex = !persisted.isComplete
                         self.indexError = nil
                     }
-                    if persisted.isComplete || !progressed { return }
+                    if persisted.isComplete || combined.trustedIDs.count == previousTrusted.count {
+                        return .success(combined.isComplete ? nil : combined)
+                    }
                     previousTrusted = combined.trustedIDs
                 }
+                return .success(lastPreparation)
+            } catch {
+                return .failure(error)
             }
         }
         indexPreparationWorker = worker
@@ -212,8 +222,14 @@ final class HistoryWorkspaceModel: ObservableObject {
             let result = await worker.value
             guard let self, self.indexPreparationGeneration == generation else { return }
             switch result {
-            case .success:
-                self.finishIndexPreparationIfNeeded()
+            case .success(let incomplete):
+                if incomplete != nil {
+                    self.indexPreparation = incomplete
+                    self.isLoadingIndex = false
+                    self.indexError = "历史索引未能继续，请重试。"
+                } else {
+                    self.finishIndexPreparationIfNeeded()
+                }
             case .failure(let error):
                 self.indexPreparation = nil
                 self.isLoadingIndex = false
@@ -223,10 +239,7 @@ final class HistoryWorkspaceModel: ObservableObject {
     }
 
     private func finishIndexPreparationIfNeeded() {
-        guard indexPreparation?.isComplete != false else {
-            if indexPreparation == nil { isLoadingIndex = false }
-            return
-        }
+        guard indexPreparation?.isComplete == true else { return }
         indexPreparation = nil
         isLoadingIndex = false
         knownRecordIDs.removeAll()
