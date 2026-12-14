@@ -868,9 +868,9 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             }
             appendTimestampEntriesUnlocked(stillCurrent)
             for entry in batchEntries where !stillCurrent.contains(where: { $0.id == entry.id }) {
-                updated[entry.id] = loadHistoryTimestampIndex()[entry.id] ?? entry
+                updated.removeValue(forKey: entry.id)
             }
-            for entry in batchEntries { updated[entry.id] = entry }
+            for entry in stillCurrent { updated[entry.id] = entry }
             preparationEntries = updated
         }
         }
