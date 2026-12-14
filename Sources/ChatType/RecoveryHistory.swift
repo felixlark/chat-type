@@ -100,6 +100,7 @@ struct RecoveryHistoryReadStats: Sendable, Equatable {
     var journalDirectoryScans = 0
     var indexBytesRead = 0
     var indexBytesWritten = 0
+    var indexBytesNetGrowth = 0
 }
 
 struct RecoveryHistoryIndexPreparation: Sendable, Equatable {
@@ -110,6 +111,9 @@ struct RecoveryHistoryIndexPreparation: Sendable, Equatable {
     var candidateIDs = Set<UUID>()
     var isComplete = true
     var indexMilliseconds = 0
+    var indexBytesRead = 0
+    var indexBytesWritten = 0
+    var indexBytesNetGrowth = 0
     var preparedCandidateIDs = Set<UUID>()
 
     var candidatesPrepared: Int { max(trustedIDs.count, preparedCandidateIDs.count) }
@@ -423,6 +427,8 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     private var historyCandidateCache: HistoryCandidateCache?
     private var timestampPatchSequence = 0
     private var trustedHistoryTimestamps = Set<UUID>()
+    private var preparationEntries: [UUID: HistoryTimestampEntry]?
+    private var preparationJournalIDs = Set<UUID>()
     private let logger = Logger(subsystem: AppIdentity.loggingSubsystem, category: "Recovery")
 
     private var unreadableJournals: Int { unreadableJournalIDs.count }
@@ -672,36 +678,39 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         isCancelled: @escaping @Sendable () -> Bool = { false }
     ) throws -> RecoveryHistoryIndexPreparation {
         let started = ProcessingTiming.now()
-        let hadIndexBefore = fileManager.fileExists(atPath: historyTimestampPatchURL.path)
-        let entries = try prepareHistoryIndex(urls: urls, isCancelled: isCancelled)
-        var legacyIDs: Set<UUID> = []
-        if !hadIndexBefore {
-            let legacy = legacyHistoryRecords()
-            legacyIDs = Set(legacy.keys)
-            var seed: [HistoryTimestampEntry] = []
-            for record in legacy.values where !urls.contains(where: { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) == record.id }) {
-                seed.append(HistoryTimestampEntry(
-                    id: record.id,
-                    timestamp: record.timestamp,
-                    modificationDate: .distantPast,
-                    timestampIsVerified: true,
-                    unreadable: false
-                ))
-            }
-            if !seed.isEmpty { appendTimestampEntries(seed) }
-        } else {
-            legacyIDs = legacyHistoryRecordIDs()
+        if preparationEntries == nil {
+            preparationEntries = loadHistoryTimestampIndex()
+            preparationJournalIDs = Set(journalFileEntries().keys)
         }
-        let result = RecoveryHistoryIndexPreparation(
+        let entries = try prepareHistoryIndex(urls: urls, isCancelled: isCancelled)
+        let legacy = legacyHistoryRecords()
+        let legacyIDs = Set(legacy.keys)
+        let known: Set<UUID> = preparationEntries.map { Set($0.keys) } ?? []
+        let seed = legacy.compactMap { id, record -> HistoryTimestampEntry? in
+            guard !known.contains(id) else { return nil }
+            return HistoryTimestampEntry(
+                id: id,
+                timestamp: record.timestamp,
+                modificationDate: .distantPast,
+                timestampIsVerified: true,
+                unreadable: false
+            )
+        }
+        if !seed.isEmpty { appendTimestampEntries(seed) }
+        let trusted = Set(entries.map { $0.id }).union(seed.map { $0.id })
+        let stats = historyReadStatsSnapshot()
+        return RecoveryHistoryIndexPreparation(
             journalFilesRead: urls.count,
             hadIndexBefore: true,
             usedIndex: false,
-            trustedIDs: Set(entries.map(\.id)),
-            candidateIDs: legacyIDs.union(journalFileEntries().keys),
+            trustedIDs: trusted,
+            candidateIDs: legacyIDs.union(preparationJournalIDs),
             isComplete: false,
-            indexMilliseconds: Int(ProcessingTiming.milliseconds(since: started))
+            indexMilliseconds: Int(ProcessingTiming.milliseconds(since: started)),
+            indexBytesRead: stats.indexBytesRead,
+            indexBytesWritten: stats.indexBytesWritten,
+            indexBytesNetGrowth: stats.indexBytesNetGrowth
         )
-        return result
     }
 
     private func prepareHistoryIndex(limit: Int?, isCancelled: @escaping @Sendable () -> Bool = { false }) throws -> RecoveryHistoryIndexPreparation {
@@ -725,8 +734,8 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     @discardableResult
     private func prepareHistoryIndex(urls: [URL], isCancelled: @escaping @Sendable () -> Bool) throws -> [HistoryTimestampEntry] {
         lock.lock(); defer { lock.unlock() }
-        let indexedTimestamps = loadHistoryTimestampIndex()
-        var updated = indexedTimestamps
+        var updated = preparationEntries ?? loadHistoryTimestampIndex()
+        preparationEntries = updated
         for url in urls {
             try Task.checkCancellation()
             if isCancelled() { throw CancellationError() }
@@ -745,7 +754,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             } else {
                 entry = HistoryTimestampEntry(
                     id: id,
-                    timestamp: indexedTimestamps[id]?.timestamp ?? .distantPast,
+                    timestamp: updated[id]?.timestamp ?? .distantPast,
                     modificationDate: modification,
                     timestampIsVerified: false,
                     unreadable: true
@@ -759,6 +768,8 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         }
         if !batchEntries.isEmpty {
             appendTimestampEntries(batchEntries)
+            for entry in batchEntries { updated[entry.id] = entry }
+            preparationEntries = updated
         }
         trustedHistoryTimestamps = Set(updated.filter { $0.value.timestampIsVerified }.keys)
         return batchEntries
@@ -1291,7 +1302,6 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         historyReadStats.indexReads += 1
         historyReadStats.indexBytesRead += output.count
         let originalCount = output.count
-        let bytesRead = output.count
         let existingSequence = timestampPatchSequence
         if !output.isEmpty, output.last != 0x0A { output.append(0x0A) }
         for entry in entries {
@@ -1311,9 +1321,8 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         }
         guard (try? output.write(to: historyTimestampPatchURL, options: .atomic)) != nil else { return }
         historyReadStats.indexWrites += 1
-        historyReadStats.indexBytesWritten += max(0, output.count - originalCount)
-        historyReadStats.indexReads -= 1
-        historyReadStats.indexBytesRead -= bytesRead
+        historyReadStats.indexBytesWritten += output.count
+        historyReadStats.indexBytesNetGrowth += max(0, output.count - originalCount)
         try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyTimestampPatchURL.path)
         try? Self.synchronize(historyTimestampPatchURL)
     }
@@ -1369,7 +1378,8 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         output.append(0x0A)
         guard (try? output.write(to: historyTimestampPatchURL, options: .atomic)) != nil else { return }
         historyReadStats.indexWrites += 1
-        historyReadStats.indexBytesWritten += max(0, output.count - originalCount)
+        historyReadStats.indexBytesWritten += output.count
+        historyReadStats.indexBytesNetGrowth += max(0, output.count - originalCount)
         historyReadStats.indexMilliseconds += Int(ProcessingTiming.milliseconds(since: started))
         try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyTimestampPatchURL.path)
         try? Self.synchronize(historyTimestampPatchURL)
