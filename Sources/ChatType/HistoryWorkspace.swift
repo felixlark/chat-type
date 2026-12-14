@@ -67,6 +67,7 @@ final class HistoryWorkspaceModel: ObservableObject {
     private let onLoadRecord: @Sendable (UUID) throws -> RecoveryRecord?
     private var indexPreparationWorker: Task<Result<RecoveryHistoryIndexPreparation?, Error>, Never>?
     private var indexWorker: Task<Result<RecoveryHistoryIndexPage, Error>, Never>?
+    private var indexPreparationGeneration = UUID()
     private var indexTask: Task<Void, Never>?
     private var olderTask: Task<Void, Never>?
     private var olderWorker: Task<Result<RecoveryHistoryIndexPage, Error>, Never>?
@@ -141,6 +142,8 @@ final class HistoryWorkspaceModel: ObservableObject {
     }
 
     private func startIndexPreparationIfNeeded() {
+        indexPreparationGeneration = UUID()
+        let generation = indexPreparationGeneration
         criteriaTask?.cancel()
         indexTask?.cancel()
         indexPreparationWorker?.cancel()
@@ -159,16 +162,35 @@ final class HistoryWorkspaceModel: ObservableObject {
         let batchPreparer = onPrepareIndexBatch
         let worker = Task.detached(priority: .utility) {
             Result<RecoveryHistoryIndexPreparation?, Error> {
-                let status = try statusLoader()
+                var status = try statusLoader()
                 if status.isComplete { return nil }
-                let preparation = try batchPreparer(Self.pageSize)
-                return preparation
+                var combined = RecoveryHistoryIndexPreparation(
+                    journalFilesRead: 0,
+                    hadIndexBefore: true,
+                    usedIndex: false,
+                    trustedIDs: [],
+                    candidateIDs: status.candidateIDs
+                )
+                while !Task.isCancelled {
+                    let batch = try batchPreparer(Self.pageSize)
+                    combined.journalFilesRead += batch.journalFilesRead
+                    combined.hadIndexBefore = combined.hadIndexBefore && batch.hadIndexBefore
+                    combined.usedIndex = batch.usedIndex
+                    combined.trustedIDs.formUnion(batch.trustedIDs)
+                    combined.candidateIDs.formUnion(batch.candidateIDs)
+                    status = try statusLoader()
+                    if status.isComplete || batch.trustedIDs.isEmpty {
+                        combined.trustedIDs = status.candidateIDs
+                        break
+                    }
+                }
+                return combined
             }
         }
         indexPreparationWorker = worker
         indexTask = Task { [weak self] in
             let result = await worker.value
-            guard let self else { return }
+            guard let self, self.indexPreparationGeneration == generation else { return }
             self.applyIndexPreparation(result)
         }
     }
@@ -202,13 +224,19 @@ final class HistoryWorkspaceModel: ObservableObject {
         guard filter != value else { return }
         criteriaTask?.cancel()
         filter = value
-        refreshIndex()
+        if indexPreparation == nil && !isLoadingIndex {
+            startIndexPreparationIfNeeded()
+        }
     }
 
     func setQuery(_ value: String) {
         guard query != value else { return }
         query = value
         criteriaTask?.cancel()
+        if indexPreparation != nil {
+            indexGeneration = UUID()
+            return
+        }
         prepareForNewIndexLoad()
         criteriaTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(180))
@@ -290,6 +318,9 @@ final class HistoryWorkspaceModel: ObservableObject {
 
     func refreshIndex() {
         criteriaTask?.cancel()
+        indexPreparationGeneration = UUID()
+        indexPreparationWorker?.cancel()
+        indexPreparationWorker = nil
         indexPreparation = nil
         prepareForNewIndexLoad()
         loadIndex(generation: indexGeneration)
@@ -471,6 +502,7 @@ final class HistoryWorkspaceModel: ObservableObject {
     func cancel() {
         indexGeneration = UUID()
         recordGeneration = UUID()
+        indexPreparationGeneration = UUID()
         indexWorker?.cancel()
         indexWorker = nil
         indexPreparationWorker?.cancel()

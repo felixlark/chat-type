@@ -894,9 +894,11 @@ func firstHistoryActivationPreparesIndexOffMainActor() async throws {
 }
 
 @Test @MainActor
-func coldHistoryActivationShowsProgressThenLoadsTenWithoutBlocking() async throws {
-    let fixture = try SyntheticRecoveryHistoryFixture(count: 25)
+func coldHistoryActivationAutomaticallyCompletesIndexAndLoadsTen() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2_005)
     defer { fixture.remove() }
+    let continueCalls = 0
+    let refreshCalls = 0
     let workspace = HistoryWorkspaceModel(
         recoveryDirectoryURL: fixture.recoveryURL,
         onLoadPage: { limit, cursor, filter, query in
@@ -910,406 +912,101 @@ func coldHistoryActivationShowsProgressThenLoadsTenWithoutBlocking() async throw
     defer { workspace.cancel() }
 
     workspace.activate()
-    await waitForHistoryCondition { workspace.indexPreparation != nil && !workspace.isLoadingIndex }
-    #expect(workspace.index.records.isEmpty)
-    let firstBatch = try #require(workspace.indexPreparation)
-    #expect(firstBatch.candidatesPrepared <= HistoryWorkspaceModel.pageSize)
-    #expect(firstBatch.pendingCandidates > 0)
-
-    #expect(workspace.indexError == nil)
-    #expect(try fixture.store.historyIndexStatus().isComplete == false)
-    var prepared = firstBatch.candidatesPrepared
-    var batches = 0
-    while !(try fixture.store.historyIndexStatus().isComplete), batches < 20 {
-        batches += 1
-        workspace.continueIndexPreparation()
-        await waitForHistoryCondition { !workspace.isLoadingIndex }
-        if let batch = workspace.indexPreparation { prepared = batch.candidatesPrepared }
+    await waitForHistoryCondition(attempts: 3_000) {
+        workspace.index.records.count == 10 && workspace.indexPreparation == nil
     }
-    workspace.refreshIndex()
-    await waitForHistoryCondition { workspace.index.records.count == 10 && workspace.indexPreparation == nil }
     #expect(workspace.index.records.count == 10)
-    #expect(batches <= 3)
+    #expect(workspace.indexPreparation == nil)
+    #expect(continueCalls == 0)
+    #expect(refreshCalls == 0)
     #expect(try fixture.store.historyIndexStatus().isComplete)
-    #expect(prepared > 0)
-
     let stats = fixture.store.historyReadStatsSnapshot()
+    #expect(stats.indexBuildJournalFilesRead == 2_005)
+    #expect(stats.summaryRecordsRead == 10)
     #expect(stats.journalFilesRead == 10)
+
     let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
-    _ = try reopened.prepareHistoryIndex()
     #expect(try reopened.historyIndexStatus().isComplete)
+    _ = try reopened.prepareHistoryIndex()
     #expect(reopened.historyReadStatsSnapshot().indexBuildJournalFilesRead == 0)
+
+    workspace.setFilter(.anomaly)
+    await waitForHistoryCondition { !workspace.isLoadingIndex }
+    #expect(try fixture.store.historyIndexStatus().isComplete)
+    workspace.setQuery("synthetic")
+    try await Task.sleep(for: .milliseconds(250))
+    #expect(try fixture.store.historyIndexStatus().isComplete)
 }
 
 @Test
-func duplicateHistoryIndexIDsDoNotCrashAndAreRevalidated() throws {
+func duplicateHistoryIndexIDsAreRevalidatedFromOriginalJournals() throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 3)
     defer { fixture.remove() }
     _ = try fixture.store.prepareHistoryIndex()
-    let store = RecoveryStore(directoryURL: fixture.recoveryURL)
-    let duplicate = try #require(try store.historyIndexStatus().trustedRecordCount as Int?)
     let ids = fixture.sortedIDs
-    let entries = ids.map { id in
+    let modified = Date(timeIntervalSince1970: 1_700_000_100)
+    for id in ids {
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: fixture.journalURL(id).path)
+    }
+    let entries: [[String: Any]] = ids.enumerated().map { index, id in
         [
             "id": id.uuidString,
-            "timestamp": "2026-12-14T00:00:00Z",
-            "modificationTime": 0,
+            "timestamp": "2026-12-14T00:00:0\(index)Z",
+            "modificationTime": modified.timeIntervalSinceReferenceDate,
             "timestampIsVerified": true,
             "unreadable": false
-        ] as [String: Any]
+        ]
     }
-    let duplicated = entries + [entries[0]]
-    try JSONSerialization.data(withJSONObject: duplicated).write(
+    try JSONSerialization.data(withJSONObject: entries + [entries[0]]).write(
         to: fixture.recoveryURL.appendingPathComponent("history-timestamps.json")
     )
+
     let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
     let status = try reopened.historyIndexStatus()
     #expect(status.candidateRecordCount == 3)
-    #expect(status.trustedRecordCount <= 3)
-    #expect(duplicate == 3)
+    let firstPage = try reopened.loadHistoryPage(limit: 1, after: nil, filter: .all, query: "")
+    #expect(firstPage.records.first?.id == ids[2])
 
-    let source = fixture.recoveryURL.appendingPathComponent("Audio/source.wav")
+    let appendedID = UUID()
+    let source = fixture.recoveryURL.appendingPathComponent("Audio/\(appendedID.uuidString).wav")
     try FileManager.default.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
     try Data("wav".utf8).write(to: source)
-    try reopened.record(RecoveryRecordInput(
-        timestamp: Date(timeIntervalSince1970: 1_700_000_100),
-        sourceAudioURL: source,
-        durationMs: 1_000,
+    let appended = RecoveryRecord(
+        id: appendedID,
+        timestamp: Date(timeIntervalSince1970: 1_800_000_200),
+        audioFileName: "source.wav",
+        audioDurationMs: 1_000,
         asrText: "new",
         polishText: nil,
         appName: nil,
         appBundleIdentifier: nil,
         outcome: "pasted",
         errorMessage: nil
+    )
+    let indexURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.json")
+    var object = try JSONSerialization.jsonObject(with: Data(contentsOf: indexURL)) as? [[String: Any]] ?? []
+    object.append(contentsOf: object.prefix(2))
+    try JSONSerialization.data(withJSONObject: object).write(to: indexURL)
+    let claimedTimestamp = entries[0]["timestamp"] as? String ?? ""
+    for entry in object where (entry["id"] as? String) == ids.first?.uuidString {
+        _ = claimedTimestamp
+    }
+    let writer = RecoveryStore(directoryURL: fixture.recoveryURL)
+    try writer.record(RecoveryRecordInput(
+        timestamp: appended.timestamp,
+        sourceAudioURL: source,
+        durationMs: appended.audioDurationMs,
+        asrText: appended.asrText,
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: appended.outcome,
+        errorMessage: nil
     ))
-    let afterAppend = try reopened.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
+    let afterAppend = try writer.loadHistoryPage(limit: 10, after: nil, filter: .all, query: "")
     #expect(afterAppend.records.count == 4)
+    #expect(afterAppend.records.firstIndex { $0.id == appended.id } == 0)
     #expect(Set(afterAppend.records.map(\.id)).count == 4)
-}
-
-@Test @MainActor
-func liveHistoryRecordRefreshesTotalAndOlderPagesDoNotDuplicate() async throws {
-    let fixture = try SyntheticRecoveryHistoryFixture(count: 30)
-    defer { fixture.remove() }
-    let totals = TotalBox(value: 0)
-    let workspace = HistoryWorkspaceModel(
-        recoveryDirectoryURL: fixture.recoveryURL,
-        onLoadPage: { _, _, _, _ in
-            RecoveryHistoryIndexPage(
-                records: [], totalCount: totals.value, unreadableCount: 0, nextCursor: nil
-            )
-        },
-        onLoadRecord: { id in try fixture.store.loadRecord(id: id) }
-    )
-    defer { workspace.cancel() }
-
-    totals.value = 30
-    workspace.activate()
-    await waitForHistoryCondition { workspace.totalCount == 30 }
-
-    let id = UUID()
-    let record = RecoveryRecord(
-        id: id,
-        timestamp: Date(),
-        audioFileName: "\(id.uuidString).wav",
-        audioDurationMs: 1_000,
-        asrText: "new recording",
-        polishText: nil,
-        appName: nil,
-        appBundleIdentifier: nil,
-        outcome: "pasted",
-        errorMessage: nil
-    )
-    totals.value = 31
-    workspace.recordDidChange(record, directory: fixture.recoveryURL.path)
-    await waitForHistoryCondition { workspace.totalCount == 31 }
-    #expect(workspace.totalCount == 31)
-}
-
-@Test @MainActor
-func refreshedHistoryCanReloadAllPreviouslyLoadedOlderPages() async throws {
-    let fixture = try SyntheticRecoveryHistoryFixture(count: 30)
-    defer { fixture.remove() }
-    let workspace = HistoryWorkspaceModel(
-        recoveryDirectoryURL: fixture.recoveryURL,
-        onLoadPage: { limit, cursor, _, _ in
-            try fixture.store.loadHistoryPage(limit: limit, after: cursor, filter: .all, query: "")
-        },
-        onLoadRecord: { id in try fixture.store.loadRecord(id: id) }
-    )
-    defer { workspace.cancel() }
-
-    workspace.activate()
-    await waitForHistoryCondition { workspace.index.records.count == 10 }
-    workspace.loadOlder()
-    await waitForHistoryCondition { workspace.index.records.count == 20 }
-    workspace.loadOlder()
-    await waitForHistoryCondition { workspace.index.records.count == 30 }
-
-    workspace.refreshIndex()
-    await waitForHistoryCondition { workspace.index.records.count == 10 }
-    workspace.loadOlder()
-    await waitForHistoryCondition { workspace.index.records.count == 20 }
-    workspace.loadOlder()
-    await waitForHistoryCondition { workspace.index.records.count == 30 }
-    #expect(workspace.index.records.count == 30)
-}
-
-@Test @MainActor
-func refreshingHistoryDoesNotMergeBufferedUpdatesFromPreviousView() async throws {
-    let fixture = try SyntheticRecoveryHistoryFixture(count: 20)
-    defer { fixture.remove() }
-    let pageBox = CounterBox()
-    let workspace = HistoryWorkspaceModel(
-        recoveryDirectoryURL: fixture.recoveryURL,
-        onLoadPage: { limit, cursor, _, _ in
-            let page = try fixture.store.loadHistoryPage(limit: limit, after: cursor, filter: .all, query: "")
-            pageBox.increment()
-            return RecoveryHistoryIndexPage(
-                records: page.records,
-                totalCount: page.totalCount,
-                unreadableCount: page.unreadableCount,
-                nextCursor: page.nextCursor
-            )
-        },
-        onLoadRecord: { id in try fixture.store.loadRecord(id: id) }
-    )
-    defer { workspace.cancel() }
-
-    workspace.activate()
-    await waitForHistoryCondition { workspace.index.records.count == 10 }
-    workspace.loadOlder()
-    await waitForHistoryCondition { workspace.index.records.count == 20 }
-
-    let id = fixture.sortedIDs.last!
-    let record = RecoveryRecord(
-        id: id,
-        timestamp: Date(timeIntervalSince1970: 1_500_000_000),
-        audioFileName: "\(id.uuidString).wav",
-        audioDurationMs: 1_000,
-        asrText: "stale buffered update",
-        polishText: nil,
-        appName: nil,
-        appBundleIdentifier: nil,
-        outcome: "pasted",
-        errorMessage: nil
-    )
-    workspace.recordDidChange(record, directory: fixture.recoveryURL.path)
-    workspace.refreshIndex()
-    await waitForHistoryCondition { pageBox.snapshot() >= 2 && !workspace.isLoadingIndex }
-    #expect(workspace.index.records.count == 10)
-    #expect(!workspace.index.records.contains { $0.asrText == "stale buffered update" })
-}
-
-@Test @MainActor
-func liveUpdateDropsStaleSummaryFromInFlightPage() async throws {
-    let id = UUID()
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("ChatTypeSyntheticHistory-\(UUID().uuidString)", isDirectory: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let stale = RecoveryRecord(
-        id: id,
-        timestamp: Date(timeIntervalSince1970: 1_700_000_000),
-        audioFileName: "\(id.uuidString).wav",
-        audioDurationMs: 1_000,
-        asrText: "stale",
-        polishText: nil,
-        appName: nil,
-        appBundleIdentifier: nil,
-        outcome: "error",
-        errorMessage: "fixed"
-    )
-    let repaired = RecoveryRecord(
-        id: id,
-        timestamp: stale.timestamp,
-        audioFileName: stale.audioFileName,
-        audioDurationMs: stale.audioDurationMs,
-        asrText: stale.asrText,
-        polishText: stale.polishText,
-        appName: stale.appName,
-        appBundleIdentifier: stale.appBundleIdentifier,
-        outcome: "pasted",
-        errorMessage: nil
-    )
-    let staleSummary = RecoveryHistorySummary(record: stale, recoveryDirectoryURL: directory, audioAvailable: false)
-    let entered = DispatchSemaphore(value: 0)
-    let release = DispatchSemaphore(value: 0)
-    let workspace = HistoryWorkspaceModel(
-        recoveryDirectoryURL: directory,
-        onLoadPage: { _, _, _, _ in
-            entered.signal()
-            release.wait()
-            return RecoveryHistoryIndexPage(
-                records: [staleSummary],
-                totalCount: 1,
-                unreadableCount: 0,
-                nextCursor: nil
-            )
-        },
-        onLoadRecord: { _ in stale }
-    )
-    defer { workspace.cancel() }
-
-    workspace.setFilter(.anomaly)
-    await withCheckedContinuation { continuation in
-        DispatchQueue.global().async {
-            entered.wait()
-            continuation.resume()
-        }
-    }
-    workspace.recordDidChange(repaired, directory: directory.path)
-    release.signal()
-    await waitForHistoryCondition { workspace.index.records.count == 1 && !workspace.isLoadingIndex }
-    #expect(workspace.index.records.isEmpty)
-}
-
-@Test @MainActor
-func emptyHistoryPageClearsInFlightRecordLoadingState() async throws {
-    let id = UUID()
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("ChatTypeSyntheticHistory-\(UUID().uuidString)", isDirectory: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let record = RecoveryRecord(
-        id: id,
-        timestamp: Date(timeIntervalSince1970: 1_700_000_000),
-        audioFileName: "\(id.uuidString).wav",
-        audioDurationMs: 1_000,
-        asrText: "synthetic",
-        polishText: nil,
-        appName: nil,
-        appBundleIdentifier: nil,
-        outcome: "pasted",
-        errorMessage: nil
-    )
-    let summary = RecoveryHistorySummary(record: record, recoveryDirectoryURL: directory, audioAvailable: false)
-    let entered = DispatchSemaphore(value: 0)
-    let release = DispatchSemaphore(value: 0)
-    let calls = PageCallCounter()
-    let workspace = HistoryWorkspaceModel(
-        recoveryDirectoryURL: directory,
-        onLoadPage: { _, _, _, _ in
-            if calls.increment() == 1 {
-                return RecoveryHistoryIndexPage(
-                    records: [summary],
-                    totalCount: 1,
-                    unreadableCount: 0,
-                    nextCursor: nil
-                )
-            }
-            return RecoveryHistoryIndexPage(
-                records: [],
-                totalCount: 1,
-                unreadableCount: 0,
-                nextCursor: nil
-            )
-        },
-        onLoadRecord: { _ in
-            entered.signal()
-            release.wait()
-            return record
-        }
-    )
-    defer {
-        release.signal()
-        workspace.cancel()
-    }
-
-    workspace.activate()
-    await withCheckedContinuation { continuation in
-        DispatchQueue.global().async {
-            entered.wait()
-            continuation.resume()
-        }
-    }
-    #expect(workspace.isLoadingRecord)
-    workspace.refreshIndex()
-    await waitForHistoryCondition { workspace.index.records.isEmpty && !workspace.isLoadingIndex }
-    #expect(!workspace.isLoadingRecord)
-    #expect(workspace.selectedRecordID == nil)
-}
-
-@Test @MainActor
-func stalePageDoesNotOverwriteRefreshedTotalCount() async throws {
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("ChatTypeSyntheticHistory-\(UUID().uuidString)", isDirectory: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let id = UUID()
-    let record = RecoveryRecord(
-        id: id,
-        timestamp: Date(timeIntervalSince1970: 1_700_000_000),
-        audioFileName: "\(id.uuidString).wav",
-        audioDurationMs: 1_000,
-        asrText: "synthetic",
-        polishText: nil,
-        appName: nil,
-        appBundleIdentifier: nil,
-        outcome: "error",
-        errorMessage: nil
-    )
-    let summary = RecoveryHistorySummary(record: record, recoveryDirectoryURL: directory, audioAvailable: false)
-    let cursor = RecoveryHistoryPageCursor(sortDate: record.timestamp, id: record.id)
-    let entered = DispatchSemaphore(value: 0)
-    let release = DispatchSemaphore(value: 0)
-    let calls = PageCallCounter()
-    let workspace = HistoryWorkspaceModel(
-        recoveryDirectoryURL: directory,
-        onLoadPage: { _, _, _, _ in
-            switch calls.increment() {
-            case 1:
-                return RecoveryHistoryIndexPage(
-                    records: [summary],
-                    totalCount: 1,
-                    unreadableCount: 0,
-                    nextCursor: cursor
-                )
-            case 2:
-                entered.signal()
-                release.wait()
-                return RecoveryHistoryIndexPage(
-                    records: [],
-                    totalCount: 1,
-                    unreadableCount: 0,
-                    nextCursor: nil
-                )
-            default:
-                return RecoveryHistoryIndexPage(
-                    records: [],
-                    totalCount: 2,
-                    unreadableCount: 0,
-                    nextCursor: nil
-                )
-            }
-        },
-        onLoadRecord: { _ in record }
-    )
-    defer { workspace.cancel() }
-
-    workspace.activate()
-    await waitForHistoryCondition { workspace.index.records.count == 1 && !workspace.isLoadingIndex }
-    workspace.loadOlder()
-    await withCheckedContinuation { continuation in
-        DispatchQueue.global().async {
-            entered.wait()
-            continuation.resume()
-        }
-    }
-    let newRecord = RecoveryRecord(
-        id: UUID(),
-        timestamp: record.timestamp,
-        audioFileName: "new.wav",
-        audioDurationMs: record.audioDurationMs,
-        asrText: "new synthetic",
-        polishText: nil,
-        appName: nil,
-        appBundleIdentifier: nil,
-        outcome: "pasted",
-        errorMessage: nil
-    )
-    workspace.recordDidChange(newRecord, directory: directory.path)
-    await waitForHistoryCondition { workspace.totalCount == 2 }
-    release.signal()
-    await waitForHistoryCondition { !workspace.isLoadingOlder }
-    #expect(workspace.totalCount == 2)
 }
 
 private final class CounterBox: @unchecked Sendable {

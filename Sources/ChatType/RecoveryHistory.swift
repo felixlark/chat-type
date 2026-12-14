@@ -96,18 +96,22 @@ struct RecoveryHistoryReadStats: Sendable, Equatable {
 }
 
 struct RecoveryHistoryIndexPreparation: Sendable, Equatable {
-    let journalFilesRead: Int
-    let hadIndexBefore: Bool
-    let usedIndex: Bool
-    var candidatesPrepared = 0
-    var pendingCandidates = 0
+    var journalFilesRead: Int
+    var hadIndexBefore: Bool
+    var usedIndex: Bool
+    var trustedIDs = Set<UUID>()
+    var candidateIDs = Set<UUID>()
     var isComplete = true
+
+    var candidatesPrepared: Int { trustedIDs.count }
+    var pendingCandidates: Int { candidateIDs.subtracting(trustedIDs).count }
 }
 
 struct RecoveryHistoryIndexStatus: Sendable, Equatable {
     let isComplete: Bool
     let trustedRecordCount: Int
     let candidateRecordCount: Int
+    var candidateIDs = Set<UUID>()
 
     static let complete = RecoveryHistoryIndexStatus(
         isComplete: true,
@@ -116,6 +120,11 @@ struct RecoveryHistoryIndexStatus: Sendable, Equatable {
     )
 
     var pendingRecordCount: Int { max(0, candidateRecordCount - trustedRecordCount) }
+}
+
+private struct HistoryIndexConflict: Hashable {
+    let id: UUID
+    let modificationTime: Double
 }
 
 struct RecoveryHistoryMatch: Sendable, Equatable {
@@ -603,7 +612,8 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         return RecoveryHistoryIndexStatus(
             isComplete: trusted.count == candidateIDs.count,
             trustedRecordCount: trusted.count,
-            candidateRecordCount: candidateIDs.count
+            candidateRecordCount: candidateIDs.count,
+            candidateIDs: candidateIDs
         )
     }
 
@@ -620,8 +630,8 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             journalFilesRead: historyReadStats.indexBuildJournalFilesRead - before,
             hadIndexBefore: hadIndexBefore,
             usedIndex: candidates.allSatisfy { $0.timestampSource == .indexed },
-            candidatesPrepared: candidates.count,
-            pendingCandidates: max(0, journalFileEntries().count + legacyHistoryRecordIDs().count - trustedHistoryTimestamps.count),
+            trustedIDs: trustedHistoryTimestamps,
+            candidateIDs: Set(journalFileEntries().keys).union(legacyHistoryRecordIDs()),
             isComplete: trustedHistoryTimestamps.count >= journalFileEntries().count
                 + legacyHistoryRecordIDs().count
         )
@@ -1046,15 +1056,19 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         let knownFiles = journalFileEntries()
         let legacyIDs = legacyHistoryRecordIDs()
         var valid: [UUID: HistoryTimestampEntry] = [:]
+        var conflicts = Set<HistoryIndexConflict>()
         for entry in entries {
-            guard valid[entry.id] == nil else { continue }
+            let conflict = HistoryIndexConflict(id: entry.id, modificationTime: entry.modificationTime)
+            if conflicts.contains(conflict) {
+                valid.removeValue(forKey: entry.id)
+                continue
+            }
+            conflicts.insert(conflict)
             let journalMatches = knownFiles[entry.id].map { $0 == entry.modificationDate } == true
             let legacyMatches = legacyIDs.contains(entry.id) && entry.modificationDate == .distantPast
             if journalMatches || legacyMatches { valid[entry.id] = entry }
         }
-        if valid.count != entries.count || Set(valid.keys).count != entries.count {
-            saveHistoryTimestampIndex(valid)
-        }
+        if valid.count != entries.count { saveHistoryTimestampIndex(valid) }
         return valid
     }
 
@@ -1071,7 +1085,14 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         var entries: [UUID: HistoryTimestampEntry] = [:]
         if let data = try? Data(contentsOf: historyTimestampIndexURL),
            let stored = try? timestampIndexDecoder.decode([HistoryTimestampEntry].self, from: data) {
-            for entry in stored where entries[entry.id] == nil {
+            var conflicts = Set<HistoryIndexConflict>()
+            for entry in stored {
+                let conflict = HistoryIndexConflict(id: entry.id, modificationTime: entry.modificationTime)
+                if conflicts.contains(conflict) {
+                    entries.removeValue(forKey: entry.id)
+                    continue
+                }
+                conflicts.insert(conflict)
                 entries[entry.id] = entry
             }
         }
