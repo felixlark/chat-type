@@ -1514,6 +1514,71 @@ func lockFailureDoesNotWriteWithoutLock() throws {
 }
 
 @Test
+func firstConcurrentLockCreationUsesOneInodeAndExcludesWriters() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 1)
+    defer { fixture.remove() }
+    let first = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let second = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let lockURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.lock")
+    try? FileManager.default.removeItem(at: lockURL)
+
+    let opened = lockURL.path.withCString { path in
+        (Darwin.open(path, O_RDWR | O_CREAT, mode_t(0o600)), Darwin.open(path, O_RDWR | O_CREAT, mode_t(0o600)))
+    }
+    #expect(opened.0 >= 0)
+    #expect(opened.1 >= 0)
+    defer {
+        _ = Darwin.close(opened.0)
+        _ = Darwin.close(opened.1)
+    }
+    var firstStat = stat()
+    var secondStat = stat()
+    #expect(fstat(opened.0, &firstStat) == 0)
+    #expect(fstat(opened.1, &secondStat) == 0)
+    #expect(firstStat.st_ino == secondStat.st_ino)
+    #expect(firstStat.st_dev == secondStat.st_dev)
+    #expect(flock(opened.0, LOCK_EX | LOCK_NB) == 0)
+    #expect(flock(opened.1, LOCK_EX | LOCK_NB) == -1)
+    #expect(errno == EWOULDBLOCK)
+    #expect(flock(opened.0, LOCK_UN) == 0)
+    #expect(flock(opened.1, LOCK_EX | LOCK_NB) == 0)
+    #expect(flock(opened.1, LOCK_UN) == 0)
+
+    let group = DispatchGroup()
+    let failureCount = LockedCounter()
+    for index in 0..<40 {
+        let store = index.isMultiple(of: 2) ? first : second
+        group.enter()
+        DispatchQueue.global().async {
+            defer { group.leave() }
+            do { try store.record(RecoveryRecordInput(
+                timestamp: fixture.recordTimestamp(index: 0).addingTimeInterval(Double(index)),
+                sourceAudioURL: recordingAudioURL(for: UUID(), recoveryURL: fixture.recoveryURL),
+                durationMs: 1_000,
+                asrText: "lock identity \(index)",
+                polishText: nil,
+                appName: nil,
+                appBundleIdentifier: nil,
+                outcome: "pasted",
+                errorMessage: nil
+            )) } catch { failureCount.increment() }
+        }
+    }
+    #expect(group.wait(timeout: .now() + 120) == .success)
+    #expect(failureCount.value == 0)
+    let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
+    let lines = try String(contentsOf: patchURL, encoding: .utf8).split(separator: "\n")
+    let ids = Set(lines.compactMap { line in
+        (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])?["id"] as? String
+    })
+    #expect(lines.count == 40)
+    #expect(ids.count == 40)
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let idsSeen = Set(try reopened.loadHistoryPage(limit: 50, after: nil, filter: .all, query: "").records.map(\.id))
+    #expect(idsSeen.isSuperset(of: Set(lines.compactMap { UUID(uuidString: String($0)) })))
+}
+
+@Test
 func compactionDoesNotRestoreRemovedLegacyRecordOnReopen() throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
     defer { fixture.remove() }

@@ -451,12 +451,11 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
 
     private func openPatchLock() -> FileHandle? {
         let lockURL = historyTimestampPatchURL.deletingPathExtension().appendingPathExtension("lock")
-        if !fileManager.fileExists(atPath: lockURL.path) {
-            guard fileManager.createFile(atPath: lockURL.path, contents: Data(), attributes: [.posixPermissions: 0o600]) else { return nil }
+        let descriptor = lockURL.path.withCString { path in
+            Darwin.open(path, O_RDWR | O_CREAT, mode_t(0o600))
         }
-        guard let handle = try? FileHandle(forUpdating: lockURL),
-              (try? handle.seekToEnd()) != nil else { return nil }
-        return handle
+        guard descriptor >= 0 else { return nil }
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
     }
 
     struct PatchTailState {
