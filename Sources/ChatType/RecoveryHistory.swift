@@ -1619,23 +1619,17 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         historyReadStats.indexReads += tail.reads
         historyReadStats.indexBytesRead += tail.bytesRead
         historyReadStats.indexDecodes += tail.decodes
-        if !fileManager.fileExists(atPath: historyTimestampPatchURL.path) {
-            guard fileManager.createFile(
-                atPath: historyTimestampPatchURL.path,
-                contents: nil,
-                attributes: [.posixPermissions: 0o600]
-            ) else { return }
+        let descriptor = historyTimestampPatchURL.path.withCString { path in
+            Darwin.open(path, O_WRONLY | O_CREAT | O_APPEND, mode_t(0o600))
         }
-        guard let handle = try? FileHandle(forWritingTo: historyTimestampPatchURL) else { return }
+        guard descriptor >= 0 else { return }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
         if let last = tail.lastByte, last != 0x0A {
-            try? handle.seek(toOffset: handle.seekToEnd())
             guard (try? handle.write(contentsOf: Data([0x0A]))) != nil else { return }
             historyReadStats.indexWrites += 1
             historyReadStats.indexBytesWritten += 1
             historyReadStats.indexBytesNetGrowth += 1
-        } else {
-            try? handle.seek(toOffset: handle.seekToEnd())
         }
         var entry = patch
         timestampPatchSequence += 1
