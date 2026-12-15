@@ -1337,15 +1337,16 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     private func legacyHistoryRecord(id: UUID) throws -> RecoveryRecord? {
         let indexURL = directoryURL.appendingPathComponent("recovery-history.jsonl")
         guard fileManager.fileExists(atPath: indexURL.path) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
         let contents = try String(contentsOf: indexURL, encoding: .utf8)
+        var match: RecoveryRecord?
         for line in contents.split(separator: "\n") {
-            guard let data = line.data(using: .utf8),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let record = historySummaryRecord(from: object),
+            guard let record = try? decoder.decode(RecoveryRecord.self, from: Data(line.utf8)),
                   record.id == id else { continue }
-            return record
+            match = record
         }
-        return nil
+        return match
     }
 
     private func loadHistoryTimestampIndex() -> [UUID: HistoryTimestampEntry] {

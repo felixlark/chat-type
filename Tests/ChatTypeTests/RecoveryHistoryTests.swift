@@ -824,13 +824,24 @@ func legacyOnlyRetryPreservesOriginalHistoryAndAttempts() throws {
     let legacyID = fixture.sortedIDs[0]
     let originalTimestamp = fixture.recordTimestamp(index: 0)
     let originalAttemptID = UUID()
+    var customConfig = TranscriptionConfig()
+    customConfig.provider = .openAICompatible
+    var injection = InjectionConfig()
+    injection.clipboardOnly = true
+    injection.preserveClipboard = true
+    injection.restoreDelayMilliseconds = 999
+    let asrSession = DoubaoSessionAttempt(
+        requestID: "legacy-session",
+        outcome: "succeeded",
+        reason: "legacy evidence"
+    )
     let originalAttempt = DictationAttempt(
         id: originalAttemptID,
         startedAt: originalTimestamp,
-        snapshot: TranscriptionConfig(),
-        stages: .init(asrText: "legacy asr", polishOutput: "legacy polish"),
+        snapshot: customConfig,
+        stages: .init(asrText: "legacy asr", polishOutput: "legacy polish", asrSessions: [asrSession]),
         outcome: "error",
-        injectionSnapshot: nil,
+        injectionSnapshot: injection,
         kind: .full
     )
     let legacyRecord = RecoveryRecord(
@@ -844,13 +855,31 @@ func legacyOnlyRetryPreservesOriginalHistoryAndAttempts() throws {
         appBundleIdentifier: "synthetic.history",
         outcome: "error",
         errorMessage: "legacy failure",
+        snapshot: customConfig,
         attempts: [originalAttempt]
+    )
+    let staleLegacy = RecoveryRecord(
+        id: legacyID,
+        timestamp: originalTimestamp,
+        audioFileName: "\(legacyID.uuidString).wav",
+        audioDurationMs: 1_000,
+        asrText: "stale duplicate",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil,
+        snapshot: TranscriptionConfig(),
+        attempts: nil
     )
     let encoder = JSONEncoder()
     encoder.dateEncodingStrategy = .iso8601
-    try (try encoder.encode(legacyRecord)).write(
-        to: fixture.recoveryURL.appendingPathComponent("recovery-history.jsonl")
-    )
+    let legacyURL = fixture.recoveryURL.appendingPathComponent("recovery-history.jsonl")
+    let legacyContents = [staleLegacy, legacyRecord]
+        .map { String(data: (try? encoder.encode($0)) ?? Data(), encoding: .utf8) ?? "" }
+        .joined(separator: "\n") + "\n"
+    try legacyContents.write(to: legacyURL, atomically: true, encoding: .utf8)
+    let originalLegacyBytes = try Data(contentsOf: legacyURL)
     try FileManager.default.removeItem(at: fixture.journalURL(legacyID))
     let source = recordingAudioURL(for: legacyID, recoveryURL: fixture.recoveryURL)
     try Data("wav".utf8).write(to: source)
@@ -880,6 +909,10 @@ func legacyOnlyRetryPreservesOriginalHistoryAndAttempts() throws {
     #expect(stored.timestamp == originalTimestamp)
     #expect(stored.attempts?.count == 3)
     #expect(stored.attempts?.contains { $0.id == originalAttemptID && $0.stages.asrText == "legacy asr" } == true)
+    let preserved = try #require(stored.attempts?.first { $0.id == originalAttemptID })
+    #expect(preserved.snapshot == customConfig)
+    #expect(preserved.injectionSnapshot == injection)
+    #expect(preserved.stages.asrSessions == [asrSession])
     #expect(stored.attempts?.contains { $0.id == retryAttemptID && $0.stages.asrText == "retry asr" } == true)
     #expect(stored.attempts?.contains { $0.outcome == "pasted" && $0.stages.asrText == "reprocessed asr" } == true)
 
@@ -893,6 +926,11 @@ func legacyOnlyRetryPreservesOriginalHistoryAndAttempts() throws {
     let detailRecord = try reopened.loadRecord(id: legacyID)
     let detail = try #require(detailRecord)
     #expect(detail.attempts?.count == 3)
+    let reopenedLegacy = try #require(detail.attempts?.first { $0.id == originalAttemptID })
+    #expect(reopenedLegacy.snapshot == customConfig)
+    #expect(reopenedLegacy.injectionSnapshot == injection)
+    #expect(reopenedLegacy.stages.asrSessions == [asrSession])
+    #expect(try Data(contentsOf: legacyURL) == originalLegacyBytes)
 }
 
 @Test
