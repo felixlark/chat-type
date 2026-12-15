@@ -637,7 +637,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         if let ownedID, fileManager.fileExists(atPath: journalDirectoryURL.appendingPathComponent("\(ownedID.uuidString).json").path) {
             previous = try readJournal(journalDirectoryURL.appendingPathComponent("\(ownedID.uuidString).json"), expectedID: ownedID)
         } else if let ownedID {
-            previous = try? readJournal(journalDirectoryURL.appendingPathComponent("\(ownedID.uuidString).json"), expectedID: ownedID)
+            previous = try legacyHistoryRecord(id: ownedID)
         } else {
             previous = nil
         }
@@ -1332,6 +1332,20 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             records[record.id] = record
         }
         return records
+    }
+
+    private func legacyHistoryRecord(id: UUID) throws -> RecoveryRecord? {
+        let indexURL = directoryURL.appendingPathComponent("recovery-history.jsonl")
+        guard fileManager.fileExists(atPath: indexURL.path) else { return nil }
+        let contents = try String(contentsOf: indexURL, encoding: .utf8)
+        for line in contents.split(separator: "\n") {
+            guard let data = line.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let record = historySummaryRecord(from: object),
+                  record.id == id else { continue }
+            return record
+        }
+        return nil
     }
 
     private func loadHistoryTimestampIndex() -> [UUID: HistoryTimestampEntry] {

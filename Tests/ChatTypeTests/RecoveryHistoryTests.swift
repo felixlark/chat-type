@@ -818,6 +818,84 @@ func historyIndexPreparationDistinguishesColdWarmAndStaleStates() throws {
 }
 
 @Test
+func legacyOnlyRetryPreservesOriginalHistoryAndAttempts() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
+    defer { fixture.remove() }
+    let legacyID = fixture.sortedIDs[0]
+    let originalTimestamp = fixture.recordTimestamp(index: 0)
+    let originalAttemptID = UUID()
+    let originalAttempt = DictationAttempt(
+        id: originalAttemptID,
+        startedAt: originalTimestamp,
+        snapshot: TranscriptionConfig(),
+        stages: .init(asrText: "legacy asr", polishOutput: "legacy polish"),
+        outcome: "error",
+        injectionSnapshot: nil,
+        kind: .full
+    )
+    let legacyRecord = RecoveryRecord(
+        id: legacyID,
+        timestamp: originalTimestamp,
+        audioFileName: "\(legacyID.uuidString).wav",
+        audioDurationMs: 1_000,
+        asrText: "legacy asr",
+        polishText: "legacy polish",
+        appName: "Synthetic",
+        appBundleIdentifier: "synthetic.history",
+        outcome: "error",
+        errorMessage: "legacy failure",
+        attempts: [originalAttempt]
+    )
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try (try encoder.encode(legacyRecord)).write(
+        to: fixture.recoveryURL.appendingPathComponent("recovery-history.jsonl")
+    )
+    try FileManager.default.removeItem(at: fixture.journalURL(legacyID))
+    let source = recordingAudioURL(for: legacyID, recoveryURL: fixture.recoveryURL)
+    try Data("wav".utf8).write(to: source)
+    let retryAttemptID = UUID()
+    let reprocessAttemptID = UUID()
+    let retry = RecoveryRecordInput(
+        timestamp: Date(timeIntervalSince1970: 1_800_000_000),
+        sourceAudioURL: source,
+        durationMs: 1_000,
+        asrText: "retry asr",
+        polishText: "retry polish",
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil,
+        snapshot: TranscriptionConfig(),
+        attemptID: retryAttemptID,
+        stages: DictationStageAudit(asrText: "retry asr", polishOutput: "retry polish")
+    )
+    try fixture.store.record(retry)
+    var secondRetry = retry
+    secondRetry.attemptID = reprocessAttemptID
+    secondRetry.stages = DictationStageAudit(asrText: "reprocessed asr", polishOutput: "reprocessed polish")
+    try fixture.store.record(secondRetry)
+    let storedRecord = try fixture.store.loadRecord(id: legacyID)
+    let stored = try #require(storedRecord)
+    #expect(stored.timestamp == originalTimestamp)
+    #expect(stored.attempts?.count == 3)
+    #expect(stored.attempts?.contains { $0.id == originalAttemptID && $0.stages.asrText == "legacy asr" } == true)
+    #expect(stored.attempts?.contains { $0.id == retryAttemptID && $0.stages.asrText == "retry asr" } == true)
+    #expect(stored.attempts?.contains { $0.outcome == "pasted" && $0.stages.asrText == "reprocessed asr" } == true)
+
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    _ = try reopened.prepareHistoryIndex()
+    #expect(try reopened.historyIndexStatus().isComplete)
+    let page = try reopened.loadHistoryPage(limit: 20, after: nil, filter: .all, query: "")
+    #expect(page.records.filter { $0.id == legacyID }.count == 1)
+    #expect(page.records.first { $0.id == legacyID }?.timestamp == originalTimestamp)
+    try reopened.prepareHistoryIndex()
+    let detailRecord = try reopened.loadRecord(id: legacyID)
+    let detail = try #require(detailRecord)
+    #expect(detail.attempts?.count == 3)
+}
+
+@Test
 func recordedHistoryTimestampsAreTrustedOnNextOpen() throws {
     let root = FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
