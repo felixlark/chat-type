@@ -1521,29 +1521,9 @@ func firstConcurrentLockCreationUsesOneInodeAndExcludesWriters() throws {
     let second = RecoveryStore(directoryURL: fixture.recoveryURL)
     let lockURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.lock")
     try? FileManager.default.removeItem(at: lockURL)
-
-    let opened = lockURL.path.withCString { path in
-        (Darwin.open(path, O_RDWR | O_CREAT, mode_t(0o600)), Darwin.open(path, O_RDWR | O_CREAT, mode_t(0o600)))
-    }
-    #expect(opened.0 >= 0)
-    #expect(opened.1 >= 0)
-    defer {
-        _ = Darwin.close(opened.0)
-        _ = Darwin.close(opened.1)
-    }
-    var firstStat = stat()
-    var secondStat = stat()
-    #expect(fstat(opened.0, &firstStat) == 0)
-    #expect(fstat(opened.1, &secondStat) == 0)
-    #expect(firstStat.st_ino == secondStat.st_ino)
-    #expect(firstStat.st_dev == secondStat.st_dev)
-    #expect(flock(opened.0, LOCK_EX | LOCK_NB) == 0)
-    #expect(flock(opened.1, LOCK_EX | LOCK_NB) == -1)
-    #expect(errno == EWOULDBLOCK)
-    #expect(flock(opened.0, LOCK_UN) == 0)
-    #expect(flock(opened.1, LOCK_EX | LOCK_NB) == 0)
-    #expect(flock(opened.1, LOCK_UN) == 0)
-
+    let baselineTrustedIDs = Set(fixture.sortedIDs)
+    let expectedIDs = (0..<40).map { _ in UUID() }
+    #expect(Set(expectedIDs).count == expectedIDs.count)
     let group = DispatchGroup()
     let failureCount = LockedCounter()
     for index in 0..<40 {
@@ -1553,7 +1533,7 @@ func firstConcurrentLockCreationUsesOneInodeAndExcludesWriters() throws {
             defer { group.leave() }
             do { try store.record(RecoveryRecordInput(
                 timestamp: fixture.recordTimestamp(index: 0).addingTimeInterval(Double(index)),
-                sourceAudioURL: recordingAudioURL(for: UUID(), recoveryURL: fixture.recoveryURL),
+                sourceAudioURL: recordingAudioURL(for: expectedIDs[index], recoveryURL: fixture.recoveryURL),
                 durationMs: 1_000,
                 asrText: "lock identity \(index)",
                 polishText: nil,
@@ -1566,16 +1546,23 @@ func firstConcurrentLockCreationUsesOneInodeAndExcludesWriters() throws {
     }
     #expect(group.wait(timeout: .now() + 120) == .success)
     #expect(failureCount.value == 0)
+    #expect(FileManager.default.fileExists(atPath: lockURL.path))
     let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
-    let lines = try String(contentsOf: patchURL, encoding: .utf8).split(separator: "\n")
-    let ids = Set(lines.compactMap { line in
-        (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])?["id"] as? String
-    })
-    #expect(lines.count == 40)
-    #expect(ids.count == 40)
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let rows = try String(contentsOf: patchURL, encoding: .utf8)
+        .split(separator: "\n")
+        .map { try decoder.decode(HistoryTimestampPatchProbe.self, from: Data($0.utf8)) }
+    #expect(rows.count == 40)
+    #expect(Set(rows.map(\.id)) == Set(expectedIDs))
+    #expect(Set(rows.map(\.sequence)).count == 40)
+    #expect(rows.map(\.sequence).min() == 1)
+    #expect(rows.map(\.sequence).max() == 40)
     let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
-    let idsSeen = Set(try reopened.loadHistoryPage(limit: 50, after: nil, filter: .all, query: "").records.map(\.id))
-    #expect(idsSeen.isSuperset(of: Set(lines.compactMap { UUID(uuidString: String($0)) })))
+    _ = try reopened.prepareHistoryIndex()
+    let status = try reopened.historyIndexStatus()
+    #expect(status.isComplete)
+    #expect(status.trustedIDs == baselineTrustedIDs.union(Set(expectedIDs)))
 }
 
 @Test
