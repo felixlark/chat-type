@@ -1463,10 +1463,13 @@ func compactionMergesConcurrentWriteAndPreservesNewerSequence() throws {
     let mergedRows = try String(contentsOf: patchURL, encoding: .utf8)
         .split(separator: "\n")
         .compactMap { try? jsonDecoder.decode(HistoryTimestampPatchProbe.self, from: Data($0.utf8)) }
+    let patchByID = Dictionary(uniqueKeysWithValues: mergedRows.map { ($0.id, $0) })
     let rowsByID = Dictionary(grouping: mergedBase + mergedRows.map(\.entry), by: \.id)
     let duplicateRows = try #require(rowsByID[earlierID])
     #expect(duplicateRows.count == 1)
     #expect(duplicateRows.first?.timestamp == fixture.recordTimestamp(index: 0))
+    let patchRow = try #require(patchByID[earlierID])
+    #expect(patchRow.timestamp == fixture.recordTimestamp(index: 0))
 
     let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
     let reopenedStatus = try reopened.historyIndexStatus()

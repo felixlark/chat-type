@@ -1465,8 +1465,10 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 let legacyIDs = legacyHistoryRecordIDs()
                 var merged = entries
                 var candidates = entries
-                for entry in freshBase where candidates[entry.id] == nil {
-                    candidates[entry.id] = entry
+                for entry in freshBase {
+                    if candidates[entry.id] == nil || entry.timestampIsVerified {
+                        candidates[entry.id] = entry
+                    }
                 }
                 var patchByID: [UUID: HistoryTimestampPatch] = [:]
                 for line in String(data: patchData, encoding: .utf8)?.split(separator: "\n") ?? [] {
