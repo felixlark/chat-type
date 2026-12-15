@@ -848,6 +848,43 @@ func recordedHistoryTimestampsAreTrustedOnNextOpen() throws {
 }
 
 @Test
+func asrSessionAuditKeepsHistoryIndexReadyOnReopen() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 1)
+    defer { fixture.remove() }
+    let store = fixture.store
+    try store.prepareHistoryIndex()
+    let id = fixture.sortedIDs[0]
+    let audioURL = recordingAudioURL(for: id, recoveryURL: fixture.recoveryURL)
+    let attemptID = UUID()
+    try store.record(RecoveryRecordInput(
+        timestamp: fixture.recordTimestamp(index: 0),
+        sourceAudioURL: audioURL,
+        durationMs: 1_000,
+        asrText: "session audit",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil,
+        snapshot: TranscriptionConfig(),
+        attemptID: attemptID
+    ))
+    try store.prepareHistoryIndex()
+    try store.recordASRSessions(
+        audioURL: audioURL,
+        attemptID: attemptID,
+        sessions: [.init(requestID: "audit-1", outcome: "succeeded")]
+    )
+    let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
+    let preparation = try reopened.prepareHistoryIndex()
+    #expect(preparation.hadIndexBefore == true)
+    #expect(preparation.journalFilesRead == 0)
+    #expect(preparation.usedIndex == true)
+    #expect(try reopened.historyIndexStatus().isComplete)
+    #expect(reopened.historyReadStatsSnapshot().indexBuildJournalFilesRead == 0)
+}
+
+@Test
 func repeatedRecordUpdatesDoNotRewriteUnchangedTimestampIndex() throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 3)
     defer { fixture.remove() }

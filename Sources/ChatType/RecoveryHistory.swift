@@ -706,6 +706,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         }
         record.attempts?[position].stages.asrSessions = sessions
         try writeJournal(record)
+        indexHistoryTimestamp(id: UUID(uuidString: id)!, timestamp: record.timestamp)
     }
 
     private static func checksum(_ url: URL) throws -> String {
