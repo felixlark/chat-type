@@ -227,7 +227,27 @@ final class HistoryWorkspaceModel: ObservableObject {
                         }
                         slice = Array(added.prefix(Self.pageSize))
                     }
-                    if slice.isEmpty { break }
+                    if slice.isEmpty {
+                        let legacyPreparation = try urlBatchPreparer([]) {
+                            Task.isCancelled || self.indexPreparationCancelled.current
+                        }
+                        lastPreparation = RecoveryHistoryIndexPreparation(
+                            journalFilesRead: legacyPreparation.journalFilesRead,
+                            hadIndexBefore: legacyPreparation.hadIndexBefore,
+                            usedIndex: legacyPreparation.usedIndex,
+                            trustedIDs: legacyPreparation.trustedIDs,
+                            candidateIDs: legacyPreparation.candidateIDs,
+                            isComplete: false,
+                            indexMilliseconds: legacyPreparation.indexMilliseconds
+                        )
+                        await MainActor.run {
+                            guard self.indexPreparationGeneration == generation else { return }
+                            if Task.isCancelled || self.indexPreparationCancelled.current { return }
+                            self.indexPreparation = lastPreparation
+                        }
+                        trustedIDs.formUnion(legacyPreparation.trustedIDs)
+                        break
+                    }
                     processedIDs.formUnion(slice.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
                     let batch: RecoveryHistoryIndexPreparation
                     batch = try urlBatchPreparer(slice) {
