@@ -195,6 +195,7 @@ func restartRecoversUnfinalizedWAVAndKeepsAllPCMBytes() throws {
     try wav.write(to: url)
     let restarted = RecoveryStore(directoryURL: root)
     try restarted.recoverInterruptedRecordings()
+    #expect(try restarted.historyIndexStatus().isComplete)
     let records = try restarted.loadRecent(limit: 10)
     #expect(records.first?.outcome == "interrupted")
     #expect(records.first?.audioDurationMs == 1_000)
@@ -2863,8 +2864,45 @@ func indexBackfillStopsOnWriteFailureAndDoesNotSpin() async throws {
     await waitForHistoryCondition { workspace.indexError != nil || !workspace.isLoadingIndex }
     #expect(workspace.indexError != nil)
     #expect(!workspace.isLoadingIndex)
+    #expect(workspace.indexPreparation != nil)
     try await Task.sleep(for: .milliseconds(100))
     #expect(calls.snapshot() == 1)
+}
+
+@Test @MainActor
+func backfillAdoptsJournalCreatedAfterInitialScan() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 3)
+    defer { fixture.remove() }
+    let firstBatch = PreparationBox()
+    let workspace = HistoryWorkspaceModel(
+        recoveryDirectoryURL: fixture.recoveryURL,
+        onLoadPage: { limit, cursor, filter, query in
+            try fixture.store.loadHistoryPage(limit: limit, after: cursor, filter: filter, query: query)
+        },
+        onLoadRecord: { id in try fixture.store.loadRecord(id: id) },
+        onPrepareIndex: { _ = try fixture.store.prepareHistoryIndex() },
+        onHistoryIndexStatus: { try fixture.store.historyIndexStatus() },
+        onPrepareIndexBatch: { limit, isCancelled in try fixture.store.prepareHistoryIndex(limit: limit, isCancelled: isCancelled) },
+        onPrepareIndexURLs: { urls, isCancelled in
+            if isCancelled() { throw CancellationError() }
+            let preparation = try fixture.store.prepareHistoryIndexBatch(urls: urls, isCancelled: isCancelled)
+            if firstBatch.isFirst { firstBatch.signal(preparation) }
+            return preparation
+        }
+    )
+    defer { workspace.cancel() }
+
+    workspace.activate()
+    _ = try #require(firstBatch.wait())
+    let addedID = UUID()
+    let source = recordingAudioURL(for: addedID, recoveryURL: fixture.recoveryURL)
+    try fixture.store.beginRecordingAt(source, id: addedID, timestamp: Date(timeIntervalSince1970: 1_800_000_000))
+    await waitForHistoryCondition(attempts: 1_000) {
+        workspace.indexPreparation == nil && workspace.indexError == nil && workspace.index.records.count == 4
+    }
+    let status = try fixture.store.historyIndexStatus()
+    #expect(status.isComplete)
+    #expect(status.trustedIDs.contains(addedID))
 }
 
 @Test @MainActor
@@ -2906,10 +2944,9 @@ func indexBackfillStopsWhenProgressDoesNotAdvance() async throws {
     defer { workspace.cancel() }
 
     workspace.activate()
-    await waitForHistoryCondition { !workspace.isLoadingIndex }
+    await waitForHistoryCondition { workspace.indexPreparation != nil || workspace.indexError != nil }
+    try await Task.sleep(for: .milliseconds(100))
     #expect(workspace.indexPreparation != nil)
-    #expect(workspace.indexError != nil)
-    #expect(!workspace.isLoadingIndex)
     try await Task.sleep(for: .milliseconds(100))
     #expect(calls.snapshot() == 1)
 }

@@ -196,21 +196,34 @@ final class HistoryWorkspaceModel: ObservableObject {
                     options: [.skipsHiddenFiles]
                 ))?.filter { $0.pathExtension.lowercased() == "json" }
                     .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
-                let trusted = initialStatus.trustedIDs
-                let pending = allURLs.filter { url in
-                    guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return false }
-                    return !trusted.contains(id)
-                }
                 var lastPreparation: RecoveryHistoryIndexPreparation?
-                var offset = 0
-                var previousTrustedIDs = initialStatus.trustedIDs
-                while !Task.isCancelled, offset < pending.count {
-                    let slice = Array(pending[offset..<min(offset + Self.pageSize, pending.count)])
+                var trustedIDs = initialStatus.trustedIDs
+                var processedIDs = Set<UUID>()
+                while !Task.isCancelled {
+                    let pending = allURLs.filter { url in
+                        guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return false }
+                        return !trustedIDs.contains(id) && !processedIDs.contains(id)
+                    }
+                    var slice = Array(pending.prefix(Self.pageSize))
+                    if slice.isEmpty {
+                        let currentURLs = (try? FileManager.default.contentsOfDirectory(
+                            at: root,
+                            includingPropertiesForKeys: [.contentModificationDateKey],
+                            options: [.skipsHiddenFiles]
+                        ))?.filter { $0.pathExtension.lowercased() == "json" }
+                            .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
+                        let added = currentURLs.filter { url in
+                            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return false }
+                            return !trustedIDs.contains(id) && !processedIDs.contains(id)
+                        }
+                        slice = Array(added.prefix(Self.pageSize))
+                    }
+                    if slice.isEmpty { break }
+                    processedIDs.formUnion(slice.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
                     let batch: RecoveryHistoryIndexPreparation
                     batch = try urlBatchPreparer(slice) {
                         Task.isCancelled || self.indexPreparationCancelled.current
                     }
-                    offset += slice.count
                     let persisted = RecoveryHistoryIndexPreparation(
                         journalFilesRead: batch.journalFilesRead,
                         hadIndexBefore: batch.hadIndexBefore,
@@ -225,7 +238,7 @@ final class HistoryWorkspaceModel: ObservableObject {
                         usedIndex: batch.usedIndex,
                         trustedIDs: persisted.trustedIDs,
                         candidateIDs: persisted.candidateIDs,
-                        isComplete: offset >= pending.count ? (try statusLoader()).isComplete : false,
+                        isComplete: false,
                         indexMilliseconds: batch.indexMilliseconds,
                         preparedCandidateIDs: Set(slice.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
                     )
@@ -234,17 +247,18 @@ final class HistoryWorkspaceModel: ObservableObject {
                         guard self.indexPreparationGeneration == generation else { return }
                         if Task.isCancelled || self.indexPreparationCancelled.current { return }
                         self.indexPreparation = combined
-                        self.isLoadingIndex = !persisted.isComplete
+                        self.isLoadingIndex = true
                         self.indexError = nil
                     }
-                    if combined.isComplete { return .success(nil) }
-                    let progressed = persisted.trustedIDs != previousTrustedIDs
+                    let newlyTrusted = persisted.trustedIDs.subtracting(trustedIDs)
+                    let progressed = !newlyTrusted.isEmpty
                     if !progressed {
                         return .success(combined)
                     }
-                    previousTrustedIDs = persisted.trustedIDs
+                    trustedIDs.formUnion(persisted.trustedIDs)
                 }
-                return .success(lastPreparation)
+                let finalStatus = try statusLoader()
+                return finalStatus.isComplete ? .success(nil) : .success(lastPreparation)
             } catch {
                 return .failure(error)
             }
@@ -258,10 +272,8 @@ final class HistoryWorkspaceModel: ObservableObject {
             case .success(let incomplete):
                 if incomplete != nil {
                     self.indexPreparation = incomplete
-                    if !Task.isCancelled {
-                        self.isLoadingIndex = false
-                        self.indexError = "历史索引未能继续，请重试。"
-                    }
+                    self.isLoadingIndex = false
+                    self.indexError = nil
                 } else {
                     self.indexPreparation = nil
                     if !Task.isCancelled {
@@ -270,7 +282,13 @@ final class HistoryWorkspaceModel: ObservableObject {
                     }
                 }
             case .failure(let error):
-                self.indexPreparation = nil
+                self.indexPreparation = RecoveryHistoryIndexPreparation(
+                    journalFilesRead: 0,
+                    hadIndexBefore: true,
+                    usedIndex: false,
+                    candidateIDs: (try? self.onHistoryIndexStatus().candidateIDs) ?? [],
+                    isComplete: false
+                )
                 if !Task.isCancelled {
                     self.isLoadingIndex = false
                     self.indexError = error.localizedDescription

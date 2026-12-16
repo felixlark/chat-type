@@ -608,6 +608,28 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         return url
     }
 
+    func beginRecordingAt(_ url: URL, id: UUID, timestamp: Date) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try prepareDirectories()
+        try Self.synchronize(url)
+        let record = RecoveryRecord(id: id, timestamp: timestamp, audioFileName: url.lastPathComponent,
+                                    audioDurationMs: 0, asrText: nil, polishText: nil, appName: nil,
+                                    appBundleIdentifier: nil, outcome: "recording", errorMessage: nil)
+        try writeJournal(record)
+        try self.record(RecoveryRecordInput(
+            timestamp: timestamp,
+            sourceAudioURL: url,
+            durationMs: 0,
+            asrText: nil,
+            polishText: nil,
+            appName: nil,
+            appBundleIdentifier: nil,
+            outcome: "recorded",
+            errorMessage: nil
+        ))
+    }
+
     func finishRecording(_ audio: RecordedAudio, outcome: String) throws {
         try Self.synchronize(audio.fileURL)
         try record(RecoveryRecordInput(timestamp: Date(), sourceAudioURL: audio.fileURL,
@@ -1071,13 +1093,15 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             let unknownOutput = record.outcome == "readyToInject"
             var attempts = record.attempts
             if let last = attempts?.indices.last { attempts?[last].outcome = unknownOutput ? "outputUnknown" : "interrupted" }
-            try writeJournal(RecoveryRecord(id: record.id, timestamp: record.timestamp,
+            let repaired = RecoveryRecord(id: record.id, timestamp: record.timestamp,
                 audioFileName: record.audioFileName, audioDurationMs: duration,
                 asrText: record.asrText, polishText: record.polishText, appName: record.appName,
                 appBundleIdentifier: record.appBundleIdentifier, outcome: unknownOutput ? "outputUnknown" : "interrupted",
                 errorMessage: unknownOutput ? "上次输出状态未知；请先核对目标，避免重复输出。" : "录音或处理被中断；已保留原始音频，可复制或重试。",
                 snapshot: record.snapshot, attempts: attempts, injectionSnapshot: record.injectionSnapshot,
-                audioSHA256: try Self.checksum(url), parentRecordID: record.parentRecordID))
+                audioSHA256: try Self.checksum(url), parentRecordID: record.parentRecordID)
+            try writeJournal(repaired)
+            indexHistoryTimestamp(id: repaired.id, timestamp: repaired.timestamp)
         }
     }
 
