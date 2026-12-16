@@ -835,14 +835,13 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         }
         trustedIDs.formUnion(seed.map { $0.id })
         if !seed.isEmpty { appendTimestampEntries(seed) }
-        let statusAfterLegacySeed = try historyIndexStatus()
         return RecoveryHistoryIndexPreparation(
             journalFilesRead: urls.count,
             hadIndexBefore: true,
             usedIndex: false,
             trustedIDs: trustedIDs,
             candidateIDs: legacyIDs.union(preparationJournalIDs),
-            isComplete: statusAfterLegacySeed.isComplete,
+            isComplete: trustedIDs.isSuperset(of: legacyIDs.union(preparationJournalIDs)),
             indexMilliseconds: Int(ProcessingTiming.milliseconds(since: started)),
             indexBytesRead: historyReadStats.indexBytesRead,
             indexBytesWritten: historyReadStats.indexBytesWritten,
@@ -1451,15 +1450,16 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             let legacyMatches = legacyIDs.contains(entry.id) && entry.modificationDate == .distantPast
             if journalMatches || legacyMatches { valid[entry.id] = entry }
         }
-        if valid.count != candidates.count { saveHistoryTimestampIndex(valid) }
-        else if patchLineCount >= Self.timestampPatchCompactionThreshold,
-                patchLineCount >= entries.count + 1 {
+        if patchLineCount >= Self.timestampPatchCompactionThreshold,
+           patchLineCount >= entries.count + 1 {
             var compacted = valid
             for patch in patchByID.values {
                 guard Self.timestampEntryIsValid(patch.entry, knownFiles: knownFiles, legacyIDs: legacyIDs) else { continue }
                 compacted[patch.id] = patch.entry
             }
             saveHistoryTimestampIndex(compacted)
+        } else if valid.count != candidates.count {
+            saveHistoryTimestampIndex(valid)
         }
         timestampPatchSequence = existingSequence
         if let afterCandidatesBuilt = indexIOProbe.afterCandidatesBuilt { afterCandidatesBuilt() }

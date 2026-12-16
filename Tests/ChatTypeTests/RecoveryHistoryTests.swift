@@ -3201,8 +3201,8 @@ func liveRecordDuringBackfillDoesNotTriggerFullPageRefresh() async throws {
             continuation.resume()
         }
     }
-    await waitForHistoryCondition(attempts: 1_000) { (workspace.indexPreparation?.trustedIDs.count ?? 0) >= 10 }
     batchRelease.signal()
+    await waitForHistoryCondition(attempts: 1_000) { (workspace.indexPreparation?.trustedIDs.count ?? 0) >= 10 }
     await withCheckedContinuation { continuation in
         DispatchQueue.global().async {
             laterBatchEntered.wait()

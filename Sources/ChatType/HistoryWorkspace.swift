@@ -194,7 +194,7 @@ final class HistoryWorkspaceModel: ObservableObject {
                 if status.isComplete {
                     await MainActor.run {
                         guard self.indexPreparationGeneration == generation else { return }
-                        self.isPreparingIndex = true
+                        self.isPreparingIndex = false
                     }
                     _ = try await Task.detached(priority: .utility) { try indexPreparer() }.value
                     return .success(nil)
@@ -356,6 +356,7 @@ final class HistoryWorkspaceModel: ObservableObject {
             if milliseconds > 0 { try? await Task.sleep(for: .milliseconds(milliseconds)) }
             guard !Task.isCancelled, let self, self.criteriaGeneration == generation else { return }
             if self.indexPreparation != nil {
+                self.loadIndex(generation: self.indexGeneration)
                 return
             }
             self.schedulePageLoad(delay: 0)
@@ -416,13 +417,6 @@ final class HistoryWorkspaceModel: ObservableObject {
         loadOlderError = nil
         nextCursor = nil
         hasMore = false
-        guard indexPreparation != nil else { return }
-        indexPreparationGeneration = UUID()
-        indexPreparationCancelled.set(true)
-        indexPreparationWorker?.cancel()
-        indexPreparationWorker = nil
-        indexTask = nil
-        indexPreparation = nil
     }
 
     private func applyIndexResult(
@@ -663,6 +657,7 @@ final class HistoryWorkspaceModel: ObservableObject {
         isLoadingIndex = false
         isLoadingRecord = false
         isLoadingOlder = false
+        isPreparingIndex = false
     }
 
     private func matches(_ summary: RecoveryHistorySummary) -> Bool {
