@@ -438,6 +438,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
     private var trustedHistoryTimestamps = Set<UUID>()
     private var preparationEntries: [UUID: HistoryTimestampEntry]?
     private var preparationJournalIDs = Set<UUID>()
+    private var preparationLegacyIDs = Set<UUID>()
     private var legacySeedCompleted = false
     private var indexIOProbe = RecoveryHistoryIndexIOProbe()
 
@@ -812,12 +813,11 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         var trustedIDs = Set(preparationEntries?.filter {
             $0.value.timestampIsVerified || $0.value.unreadable
         }.map(\.key) ?? [])
-        var legacyIDs: Set<UUID> = []
         var seed: [HistoryTimestampEntry] = []
         let needsLegacySeed = !legacySeedCompleted
         if needsLegacySeed {
             let legacy = legacyHistoryRecords()
-            legacyIDs = Set(legacy.keys)
+            preparationLegacyIDs = Set(legacy.keys)
             let journalIDs = preparationJournalIDs
             seed = legacy.compactMap { id, record -> HistoryTimestampEntry? in
                 guard !journalIDs.contains(id) else { return nil }
@@ -831,17 +831,18 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             }
             legacySeedCompleted = true
         } else {
-            legacyIDs = legacyHistoryRecordIDs()
+            if preparationLegacyIDs.isEmpty { preparationLegacyIDs = legacyHistoryRecordIDs() }
         }
         trustedIDs.formUnion(seed.map { $0.id })
-        if !seed.isEmpty { appendTimestampEntries(seed) }
+        if !seed.isEmpty { try appendTimestampEntries(seed) }
+        let candidateIDs = preparationLegacyIDs.union(preparationJournalIDs)
         return RecoveryHistoryIndexPreparation(
             journalFilesRead: urls.count,
             hadIndexBefore: true,
             usedIndex: false,
             trustedIDs: trustedIDs,
-            candidateIDs: legacyIDs.union(preparationJournalIDs),
-            isComplete: trustedIDs.isSuperset(of: legacyIDs.union(preparationJournalIDs)),
+            candidateIDs: candidateIDs,
+            isComplete: trustedIDs.isSuperset(of: candidateIDs),
             indexMilliseconds: Int(ProcessingTiming.milliseconds(since: started)),
             indexBytesRead: historyReadStats.indexBytesRead,
             indexBytesWritten: historyReadStats.indexBytesWritten,
@@ -914,7 +915,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 let current = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
                 return current == entry.modificationDate
             }
-            appendTimestampEntriesUnlocked(stillCurrent)
+            try appendTimestampEntriesUnlocked(stillCurrent)
             for entry in batchEntries where !stillCurrent.contains(where: { $0.id == entry.id }) {
                 updated.removeValue(forKey: entry.id)
             }
@@ -1598,18 +1599,22 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         return variants.contains { $0.timestampIsVerified && $0.timestamp != patch.timestamp }
     }
 
-    private func appendTimestampEntries(_ entries: [HistoryTimestampEntry]) {
-        do { try withRequiredPatchLock { appendTimestampEntriesUnlocked(entries) } } catch { return }
+    private func appendTimestampEntries(_ entries: [HistoryTimestampEntry]) throws {
+        try withRequiredPatchLock { try appendTimestampEntriesUnlocked(entries) }
     }
 
-    private func appendTimestampEntriesUnlocked(_ entries: [HistoryTimestampEntry]) {
+    private func appendTimestampEntriesUnlocked(_ entries: [HistoryTimestampEntry]) throws {
         var appended: [HistoryTimestampEntry] = []
         if !fileManager.fileExists(atPath: historyTimestampPatchURL.path) {
-            guard fileManager.createFile(atPath: historyTimestampPatchURL.path, contents: Data(), attributes: [.posixPermissions: 0o600]) else { return }
+            guard fileManager.createFile(atPath: historyTimestampPatchURL.path, contents: Data(), attributes: [.posixPermissions: 0o600]) else {
+                throw RecorderError.recordingStorageFailed("历史索引写入失败")
+            }
         }
         if !fileManager.fileExists(atPath: historyTimestampIndexURL.path) {
             guard let data = try? timestampIndexEncoder.encode([HistoryTimestampEntry]()),
-                  (try? data.write(to: historyTimestampIndexURL, options: .atomic)) != nil else { return }
+                  (try? data.write(to: historyTimestampIndexURL, options: .atomic)) != nil else {
+                throw RecorderError.recordingStorageFailed("历史索引写入失败")
+            }
             historyReadStats.indexWrites += 1
             historyReadStats.indexBytesWritten += data.count
             historyReadStats.indexBytesNetGrowth += data.count
@@ -1620,11 +1625,15 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         historyReadStats.indexReads += tail.reads
         historyReadStats.indexBytesRead += tail.bytesRead
         historyReadStats.indexDecodes += tail.decodes
-        guard let handle = try? FileHandle(forWritingTo: historyTimestampPatchURL) else { return }
+        guard let handle = try? FileHandle(forWritingTo: historyTimestampPatchURL) else {
+            throw RecorderError.recordingStorageFailed("历史索引写入失败")
+        }
         defer { try? handle.close() }
         try? handle.seek(toOffset: handle.seekToEnd())
         if let last = tail.lastByte, last != 0x0A {
-            guard (try? handle.write(contentsOf: Data([0x0A]))) != nil else { return }
+            guard (try? handle.write(contentsOf: Data([0x0A]))) != nil else {
+                throw RecorderError.recordingStorageFailed("历史索引写入失败")
+            }
             historyReadStats.indexWrites += 1
             historyReadStats.indexBytesWritten += 1
             historyReadStats.indexBytesNetGrowth += 1
@@ -1639,7 +1648,9 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
                 unreadable: entry.unreadable,
                 sequence: timestampPatchSequence
             )
-            guard appendPatchLocked(patch, handle: handle) else { return }
+            guard appendPatchLocked(patch, handle: handle) else {
+                throw RecorderError.recordingStorageFailed("历史索引写入失败")
+            }
             appended.append(entry)
         }
         preparationEntries = mergePreparedEntries(appended, into: preparationEntries)

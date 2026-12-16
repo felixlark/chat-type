@@ -1578,6 +1578,20 @@ func batchPreparationRequiresLockAndCanResume() throws {
 }
 
 @Test
+func batchPreparationRejectsFailedPatchWrite() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
+    defer { fixture.remove() }
+    let store = fixture.store
+    let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
+    try Data().write(to: patchURL)
+    try FileManager.default.removeItem(at: patchURL)
+    try FileManager.default.createDirectory(at: patchURL, withIntermediateDirectories: true)
+    let urls = fixture.sortedIDs.map { fixture.journalURL($0) }
+    #expect(throws: (any Error).self) { try store.prepareHistoryIndexBatch(urls: urls) }
+    #expect(try store.historyIndexStatus().trustedRecordCount == 0)
+}
+
+@Test
 func compactionMergesConcurrentWriteAndPreservesNewerSequence() throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
     defer { fixture.remove() }

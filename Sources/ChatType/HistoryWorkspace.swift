@@ -186,7 +186,6 @@ final class HistoryWorkspaceModel: ObservableObject {
         nextCursor = nil
         hasMore = false
         let statusLoader = onHistoryIndexStatus
-        let indexPreparer = onPrepareIndex
         let urlBatchPreparer = onPrepareIndexURLs
         let worker = Task.detached(priority: .utility) { () -> Result<RecoveryHistoryIndexPreparation?, Error> in
             do {
@@ -196,7 +195,6 @@ final class HistoryWorkspaceModel: ObservableObject {
                         guard self.indexPreparationGeneration == generation else { return }
                         self.isPreparingIndex = false
                     }
-                    _ = try await Task.detached(priority: .utility) { try indexPreparer() }.value
                     return .success(nil)
                 }
                 let initialStatus = status
@@ -270,7 +268,6 @@ final class HistoryWorkspaceModel: ObservableObject {
                 }
                 let finalStatus = try statusLoader()
                 if finalStatus.isComplete { return .success(nil) }
-                try indexPreparer()
                 let statusAfterPreparation = try statusLoader()
                 if statusAfterPreparation.isComplete { return .success(nil) }
                 return .success(lastPreparation ?? RecoveryHistoryIndexPreparation(
@@ -356,7 +353,8 @@ final class HistoryWorkspaceModel: ObservableObject {
             if milliseconds > 0 { try? await Task.sleep(for: .milliseconds(milliseconds)) }
             guard !Task.isCancelled, let self, self.criteriaGeneration == generation else { return }
             if self.indexPreparation != nil {
-                self.loadIndex(generation: self.indexGeneration)
+                self.indexPreparation = nil
+                self.schedulePageLoad(delay: 0)
                 return
             }
             self.schedulePageLoad(delay: 0)
@@ -388,6 +386,7 @@ final class HistoryWorkspaceModel: ObservableObject {
         indexPreparationCancelled.set(true)
         isPreparingIndex = false
         indexPreparationWorker = nil
+        indexPreparation = nil
         olderTask?.cancel()
         olderWorker?.cancel()
         olderWorker = nil
@@ -796,6 +795,7 @@ struct HistoryWorkspaceView: View {
                     Button("继续补建") { model.continueIndexPreparation() }
                         .buttonStyle(.bordered)
                         .controlSize(.large)
+                        .disabled(model.isLoadingIndex)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.index.records.isEmpty && model.isLoadingIndex {
