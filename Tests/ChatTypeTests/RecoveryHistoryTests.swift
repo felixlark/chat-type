@@ -1399,41 +1399,36 @@ func largePatchAppendMeasuresRealAndNetBytes() throws {
 }
 
 @Test
-func concurrentStoresAppendCompletePatchLines() throws {
+func concurrentStoresAppendCompletePatchLines() async throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
     defer { fixture.remove() }
     let first = RecoveryStore(directoryURL: fixture.recoveryURL)
     let second = RecoveryStore(directoryURL: fixture.recoveryURL)
-    let group = DispatchGroup()
-    let failureCount = LockedCounter()
+    var inputs: [RecoveryRecordInput] = []
     let generatedIDs: [UUID] = (0..<40).map { _ in UUID() }
     for index in 0..<40 {
-        let store = index.isMultiple(of: 2) ? first : second
         let id = generatedIDs[index]
         let audioDirectory = fixture.recoveryURL.appendingPathComponent("Audio", isDirectory: true)
         try? FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
         let source = audioDirectory.appendingPathComponent("\(id.uuidString).wav")
         try Data("wav".utf8).write(to: source)
-        group.enter()
-        DispatchQueue.global().async {
-            defer { group.leave() }
-            do { try store.record(RecoveryRecordInput(
-                timestamp: Date(timeIntervalSince1970: 1_800_000_000 + Double(index)),
-                sourceAudioURL: source,
-                durationMs: 1_000,
-                asrText: "concurrent \(index)",
-                polishText: nil,
-                appName: nil,
-                appBundleIdentifier: nil,
-                outcome: "pasted",
-                errorMessage: nil
-            )) } catch { failureCount.increment() }
-        }
+        inputs.append(RecoveryRecordInput(
+            timestamp: Date(timeIntervalSince1970: 1_800_000_000 + Double(index)),
+            sourceAudioURL: source,
+            durationMs: 1_000,
+            asrText: "concurrent \(index)",
+            polishText: nil,
+            appName: nil,
+            appBundleIdentifier: nil,
+            outcome: "pasted",
+            errorMessage: nil
+        ))
     }
-    group.wait()
+    let failureCount = FailureCounter()
+    await recordConcurrently(inputs, stores: [first, second], failures: failureCount)
+    #expect(failureCount.value == 0)
     let journalCount = try FileManager.default.contentsOfDirectory(at: fixture.recoveryURL.appendingPathComponent("Records"), includingPropertiesForKeys: nil).filter { $0.pathExtension == "json" }.count
     print("CONCURRENT_PATCH failures=\(failureCount.value) writesFirst=\(first.persistenceStats().recordCalls) writesSecond=\(second.persistenceStats().recordCalls) journals=\(journalCount)")
-    #expect(failureCount.value == 0)
 
     let data = try Data(contentsOf: fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl"))
     let lines = try #require(String(data: data, encoding: .utf8)).split(separator: "\n")
@@ -1445,7 +1440,6 @@ func concurrentStoresAppendCompletePatchLines() throws {
         includingPropertiesForKeys: nil
     ).compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
     print("CONCURRENT_PATCH lines=\(lines.count) uniqueIDs=\(uniqueIDs.count)")
-    #expect(journalIDs.isSuperset(of: generatedIDs))
     #expect(journalIDs.isSuperset(of: Set(generatedIDs)))
     #expect(lines.count == 40)
     #expect(uniqueIDs == Set(generatedIDs.map(\.uuidString)))
@@ -1670,7 +1664,7 @@ func lockFailureDoesNotWriteWithoutLock() throws {
 }
 
 @Test
-func firstConcurrentLockCreationUsesOneInodeAndExcludesWriters() throws {
+func firstConcurrentLockCreationUsesOneInodeAndExcludesWriters() async throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 1)
     defer { fixture.remove() }
     let first = RecoveryStore(directoryURL: fixture.recoveryURL)
@@ -1680,27 +1674,22 @@ func firstConcurrentLockCreationUsesOneInodeAndExcludesWriters() throws {
     let baselineTrustedIDs = Set(fixture.sortedIDs)
     let expectedIDs = (0..<40).map { _ in UUID() }
     #expect(Set(expectedIDs).count == expectedIDs.count)
-    let group = DispatchGroup()
-    let failureCount = LockedCounter()
+    var inputs: [RecoveryRecordInput] = []
     for index in 0..<40 {
-        let store = index.isMultiple(of: 2) ? first : second
-        group.enter()
-        DispatchQueue.global().async {
-            defer { group.leave() }
-            do { try store.record(RecoveryRecordInput(
-                timestamp: fixture.recordTimestamp(index: 0).addingTimeInterval(Double(index)),
-                sourceAudioURL: recordingAudioURL(for: expectedIDs[index], recoveryURL: fixture.recoveryURL),
-                durationMs: 1_000,
-                asrText: "lock identity \(index)",
-                polishText: nil,
-                appName: nil,
-                appBundleIdentifier: nil,
-                outcome: "pasted",
-                errorMessage: nil
-            )) } catch { failureCount.increment() }
-        }
+        inputs.append(RecoveryRecordInput(
+            timestamp: fixture.recordTimestamp(index: 0).addingTimeInterval(Double(index)),
+            sourceAudioURL: recordingAudioURL(for: expectedIDs[index], recoveryURL: fixture.recoveryURL),
+            durationMs: 1_000,
+            asrText: "lock identity \(index)",
+            polishText: nil,
+            appName: nil,
+            appBundleIdentifier: nil,
+            outcome: "pasted",
+            errorMessage: nil
+        ))
     }
-    #expect(group.wait(timeout: .now() + 120) == .success)
+    let failureCount = FailureCounter()
+    await recordConcurrently(inputs, stores: [first, second], failures: failureCount)
     #expect(failureCount.value == 0)
     #expect(FileManager.default.fileExists(atPath: lockURL.path))
     let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
@@ -1940,8 +1929,38 @@ private final class LockedCounter: @unchecked Sendable {
     func increment() { lock.lock(); defer { lock.unlock() }; count += 1 }
 }
 
+private final class FailureCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    func add(_ other: Int) { lock.lock(); defer { lock.unlock() }; count += other }
+}
+
+private func recordConcurrently(_ inputs: [RecoveryRecordInput], stores: [RecoveryStore], failures: FailureCounter? = nil) async {
+    guard !stores.isEmpty else {
+        failures?.add(inputs.count)
+        return
+    }
+    await withTaskGroup(of: Bool.self) { group in
+        for (index, input) in inputs.enumerated() {
+            let store = stores[index % stores.count]
+            group.addTask {
+                do {
+                    try store.record(input)
+                    return false
+                } catch {
+                    return true
+                }
+            }
+        }
+        var localFailures = 0
+        for await failed in group where failed { localFailures += 1 }
+        failures?.add(localFailures)
+    }
+}
+
 @Test
-func concurrentRecordingAndBackfillKeepCompleteIndex() throws {
+func concurrentRecordingAndBackfillKeepCompleteIndex() async throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
     defer { fixture.remove() }
     let reader = fixture.store
@@ -1964,34 +1983,33 @@ func concurrentRecordingAndBackfillKeepCompleteIndex() throws {
     }
 
     let backfillFailureCount = LockedCounter()
-    let appendFailureCount = LockedCounter()
-    let group = DispatchGroup()
     let journalURLs = generatedIDs.map { fixture.journalURL($0) }
     let liveIDs: [UUID] = (0..<20).map { _ in UUID() }
+    var appendInputs: [RecoveryRecordInput] = []
     for (index, id) in liveIDs.enumerated() {
         let source = recordingAudioURL(for: id, recoveryURL: fixture.recoveryURL)
-        group.enter()
-        DispatchQueue.global().async {
-            defer { group.leave() }
-            do { try writer.record(RecoveryRecordInput(
-                timestamp: Date(timeIntervalSince1970: 1_800_001_000 + Double(index)),
-                sourceAudioURL: source,
-                durationMs: 1_000,
-                asrText: "concurrent updated \(index)",
-                polishText: nil,
-                appName: nil,
-                appBundleIdentifier: nil,
-                outcome: "pasted",
-                errorMessage: nil
-            )) } catch { appendFailureCount.increment() }
-        }
+        appendInputs.append(RecoveryRecordInput(
+            timestamp: Date(timeIntervalSince1970: 1_800_001_000 + Double(index)),
+            sourceAudioURL: source,
+            durationMs: 1_000,
+            asrText: "concurrent updated \(index)",
+            polishText: nil,
+            appName: nil,
+            appBundleIdentifier: nil,
+            outcome: "pasted",
+            errorMessage: nil
+        ))
     }
-    group.wait()
+    let appendFailureCount = FailureCounter()
+    await recordConcurrently(appendInputs, stores: [writer], failures: appendFailureCount)
+    #expect(appendFailureCount.value == 0)
     for (batchIndex, batch) in stride(from: 0, to: journalURLs.count, by: 4).enumerated() {
         do {
-            _ = try reader.prepareHistoryIndexBatch(
-                urls: Array(journalURLs[batch..<min(batch + 4, journalURLs.count)])
-            )
+            _ = try await Task.detached(priority: .utility) {
+                try reader.prepareHistoryIndexBatch(
+                    urls: Array(journalURLs[batch..<min(batch + 4, journalURLs.count)])
+                )
+            }.value
             if batchIndex == 0 {
                 let source = recordingAudioURL(for: UUID(), recoveryURL: fixture.recoveryURL)
                 try writer.record(RecoveryRecordInput(
@@ -2006,7 +2024,9 @@ func concurrentRecordingAndBackfillKeepCompleteIndex() throws {
                     errorMessage: nil
                 ))
             }
-        } catch { backfillFailureCount.increment() }
+        } catch {
+            backfillFailureCount.increment()
+        }
     }
     #expect(backfillFailureCount.value == 0)
     #expect(appendFailureCount.value == 0)
