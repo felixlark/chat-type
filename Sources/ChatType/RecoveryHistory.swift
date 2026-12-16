@@ -831,7 +831,7 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         let before = historyReadStats.indexBuildJournalFilesRead
         let candidates = try loadHistoryCandidatesUnlocked(limit: limit, isCancelled: isCancelled)
         let persistedTrustedIDs = Set(loadHistoryTimestampIndex().filter { $0.value.timestampIsVerified }.keys)
-        if limit != nil { trustedHistoryTimestamps = persistedTrustedIDs }
+        trustedHistoryTimestamps = persistedTrustedIDs
         let completeSet = Set(journalFileEntries().keys).union(legacyHistoryRecordIDs())
         return RecoveryHistoryIndexPreparation(
             journalFilesRead: historyReadStats.indexBuildJournalFilesRead - before,

@@ -201,9 +201,9 @@ final class HistoryWorkspaceModel: ObservableObject {
                     guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return false }
                     return !trusted.contains(id)
                 }
-                var previousOffset = 0
                 var lastPreparation: RecoveryHistoryIndexPreparation?
                 var offset = 0
+                var previousTrustedIDs = initialStatus.trustedIDs
                 while !Task.isCancelled, offset < pending.count {
                     let slice = Array(pending[offset..<min(offset + Self.pageSize, pending.count)])
                     let batch: RecoveryHistoryIndexPreparation
@@ -238,11 +238,11 @@ final class HistoryWorkspaceModel: ObservableObject {
                         self.indexError = nil
                     }
                     if combined.isComplete { return .success(nil) }
-                    let progressed = offset > previousOffset
+                    let progressed = persisted.trustedIDs != previousTrustedIDs
                     if !progressed {
                         return .success(combined)
                     }
-                    previousOffset = offset
+                    previousTrustedIDs = persisted.trustedIDs
                 }
                 return .success(lastPreparation)
             } catch {
@@ -252,29 +252,36 @@ final class HistoryWorkspaceModel: ObservableObject {
         indexPreparationWorker = worker
         indexTask = Task { [weak self] in
             let result = await worker.value
-            guard let self, self.indexPreparationGeneration == generation else { return }
+            guard let self else { return }
+            guard self.indexPreparationGeneration == generation else { return }
             switch result {
             case .success(let incomplete):
                 if incomplete != nil {
                     self.indexPreparation = incomplete
-                    self.isLoadingIndex = false
-                    self.indexError = "历史索引未能继续，请重试。"
+                    if !Task.isCancelled {
+                        self.isLoadingIndex = false
+                        self.indexError = "历史索引未能继续，请重试。"
+                    }
                 } else {
                     self.indexPreparation = nil
-                    self.indexError = nil
-                    self.finishIndexPreparationIfNeeded()
+                    if !Task.isCancelled {
+                        self.indexError = nil
+                        self.finishIndexPreparationIfNeeded()
+                    }
                 }
             case .failure(let error):
                 self.indexPreparation = nil
-                self.isLoadingIndex = false
-                self.indexError = error.localizedDescription
+                if !Task.isCancelled {
+                    self.isLoadingIndex = false
+                    self.indexError = error.localizedDescription
+                }
             }
         }
     }
 
     private func finishIndexPreparationIfNeeded() {
         guard indexPreparation?.isComplete != false else { return }
-        isLoadingIndex = false
+        indexPreparation = nil
         knownRecordIDs.removeAll()
         pendingRecordUpdates.removeAll()
         schedulePageLoad(delay: 0)
@@ -307,7 +314,6 @@ final class HistoryWorkspaceModel: ObservableObject {
             if milliseconds > 0 { try? await Task.sleep(for: .milliseconds(milliseconds)) }
             guard !Task.isCancelled, let self, self.criteriaGeneration == generation else { return }
             if self.indexPreparation != nil {
-                self.isLoadingIndex = false
                 return
             }
             self.schedulePageLoad(delay: 0)
@@ -335,6 +341,8 @@ final class HistoryWorkspaceModel: ObservableObject {
         indexTask?.cancel()
         indexWorker?.cancel()
         indexPreparationWorker?.cancel()
+        indexPreparationGeneration = UUID()
+        indexPreparationCancelled.set(true)
         indexPreparationWorker = nil
         olderTask?.cancel()
         olderWorker?.cancel()
@@ -365,6 +373,13 @@ final class HistoryWorkspaceModel: ObservableObject {
         loadOlderError = nil
         nextCursor = nil
         hasMore = false
+        guard indexPreparation != nil else { return }
+        indexPreparationGeneration = UUID()
+        indexPreparationCancelled.set(true)
+        indexPreparationWorker?.cancel()
+        indexPreparationWorker = nil
+        indexTask = nil
+        indexPreparation = nil
     }
 
     private func applyIndexResult(
@@ -537,7 +552,7 @@ final class HistoryWorkspaceModel: ObservableObject {
         } else if selectedRecordID == nil {
             reconcileSelection()
         }
-        if !isKnownRecord && hasActivated {
+        if !isKnownRecord && hasActivated && indexPreparation == nil {
             refreshTotalCount()
         }
     }

@@ -2284,7 +2284,8 @@ func coldHistoryActivationAutomaticallyCompletesIndexAndLoadsTen() async throws 
 
     let reopened = RecoveryStore(directoryURL: fixture.recoveryURL)
     #expect(try reopened.historyIndexStatus().isComplete)
-    _ = try reopened.prepareHistoryIndex()
+    let warmPreparation = try reopened.prepareHistoryIndex()
+    #expect(warmPreparation.isComplete)
     #expect(reopened.historyReadStatsSnapshot().indexBuildJournalFilesRead == 0)
 
     workspace.setFilter(.anomaly)
@@ -2819,7 +2820,7 @@ func indexBackfillPublishesIntermediateProgressAndCancellation() async throws {
     defer { workspace.cancel() }
 
     workspace.activate()
-    await waitForHistoryCondition { workspace.indexPreparation != nil }
+    await waitForHistoryCondition(attempts: 1_000) { workspace.indexPreparation != nil }
     let first = try #require(workspace.indexPreparation)
     #expect(first.trustedIDs.count > 0)
     #expect(first.trustedIDs.count < 25)
@@ -2942,6 +2943,171 @@ func completeIndexLoadsFirstPageWithoutPreparationState() async throws {
     #expect(workspace.indexError == nil)
     #expect(!workspace.isLoadingIndex)
     #expect(calls.snapshot() == 1)
+}
+
+@Test @MainActor
+func completeIndexShowsLoadingUntilFirstPageArrives() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ChatTypeSyntheticHistory-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let record = RecoveryRecord(
+        id: UUID(),
+        timestamp: Date(timeIntervalSince1970: 1_700_000_000),
+        audioFileName: UUID().uuidString + ".wav",
+        audioDurationMs: 1_000,
+        asrText: "synthetic",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    )
+    let page = RecoveryHistoryIndexPage(
+        records: [RecoveryHistorySummary(record: record, recoveryDirectoryURL: directory)],
+        totalCount: 1,
+        unreadableCount: 0,
+        nextCursor: nil
+    )
+    let workspace = HistoryWorkspaceModel(
+        recoveryDirectoryURL: directory,
+        onLoadPage: { _, _, _, _ in
+            entered.signal()
+            release.wait()
+            return page
+        },
+        onLoadRecord: { _ in record },
+        onHistoryIndexStatus: { .complete }
+    )
+    defer {
+        release.signal()
+        workspace.cancel()
+    }
+
+    workspace.activate()
+    await withCheckedContinuation { continuation in
+        DispatchQueue.global().async {
+            entered.wait()
+            continuation.resume()
+        }
+    }
+    #expect(workspace.isLoadingIndex)
+    #expect(workspace.index.records.isEmpty)
+    release.signal()
+    await waitForHistoryCondition { workspace.index.records.count == 1 && !workspace.isLoadingIndex }
+}
+
+@Test @MainActor
+func criteriaChangeBeforeFirstBackfillBatchInvalidatesPreparation() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 25)
+    defer { fixture.remove() }
+    let batchEntered = DispatchSemaphore(value: 0)
+    let batchRelease = DispatchSemaphore(value: 0)
+    let calls = PageCallCounter()
+    let workspace = HistoryWorkspaceModel(
+        recoveryDirectoryURL: fixture.recoveryURL,
+        onLoadPage: { limit, cursor, filter, query in
+            _ = calls.increment()
+            return try fixture.store.loadHistoryPage(limit: limit, after: cursor, filter: filter, query: query)
+        },
+        onLoadRecord: { id in try fixture.store.loadRecord(id: id) },
+        onPrepareIndex: { _ = try fixture.store.prepareHistoryIndex() },
+        onHistoryIndexStatus: { try fixture.store.historyIndexStatus() },
+        onPrepareIndexBatch: { limit, isCancelled in
+            if isCancelled() { throw CancellationError() }
+            return try fixture.store.prepareHistoryIndex(limit: limit, isCancelled: isCancelled)
+        },
+        onPrepareIndexURLs: { urls, isCancelled in
+            batchEntered.signal()
+            batchRelease.wait()
+            if isCancelled() { throw CancellationError() }
+            return try fixture.store.prepareHistoryIndexBatch(urls: urls, isCancelled: isCancelled)
+        }
+    )
+    defer {
+        batchRelease.signal()
+        workspace.cancel()
+    }
+
+    workspace.activate()
+    await withCheckedContinuation { continuation in
+        DispatchQueue.global().async {
+            batchEntered.wait()
+            continuation.resume()
+        }
+    }
+    workspace.setFilter(.output)
+    batchRelease.signal()
+    await waitForHistoryCondition { calls.snapshot() >= 1 && !workspace.isLoadingIndex }
+    #expect(workspace.indexError == nil)
+    #expect(workspace.filter == .output)
+}
+
+@Test @MainActor
+func liveRecordDuringBackfillDoesNotTriggerFullPageRefresh() async throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 25)
+    defer { fixture.remove() }
+    let batchEntered = DispatchSemaphore(value: 0)
+    let batchRelease = DispatchSemaphore(value: 0)
+    let firstBatch = PreparationBox()
+    let pageCalls = PageCallCounter()
+    let workspace = HistoryWorkspaceModel(
+        recoveryDirectoryURL: fixture.recoveryURL,
+        onLoadPage: { limit, cursor, filter, query in
+            _ = pageCalls.increment()
+            if pageCalls.snapshot() == 1 {
+                return RecoveryHistoryIndexPage(records: [], totalCount: 25, unreadableCount: 0, nextCursor: nil)
+            }
+            return try fixture.store.loadHistoryPage(limit: limit, after: cursor, filter: filter, query: query)
+        },
+        onLoadRecord: { id in try fixture.store.loadRecord(id: id) },
+        onPrepareIndex: { _ = try fixture.store.prepareHistoryIndex() },
+        onHistoryIndexStatus: { try fixture.store.historyIndexStatus() },
+        onPrepareIndexBatch: { limit, isCancelled in try fixture.store.prepareHistoryIndex(limit: limit, isCancelled: isCancelled) },
+        onPrepareIndexURLs: { urls, isCancelled in
+            if firstBatch.isFirst {
+                batchEntered.signal()
+                batchRelease.wait()
+            }
+            if isCancelled() { throw CancellationError() }
+            let preparation = try fixture.store.prepareHistoryIndexBatch(urls: urls, isCancelled: isCancelled)
+            firstBatch.signal(preparation)
+            return preparation
+        }
+    )
+    defer {
+        batchRelease.signal()
+        workspace.cancel()
+    }
+
+    workspace.activate()
+    await withCheckedContinuation { continuation in
+        DispatchQueue.global().async {
+            batchEntered.wait()
+            continuation.resume()
+        }
+    }
+    await waitForHistoryCondition(attempts: 1_000) { (workspace.indexPreparation?.trustedIDs.count ?? 0) >= 10 }
+    batchRelease.signal()
+    let id = UUID()
+    let record = RecoveryRecord(
+        id: id,
+        timestamp: Date(timeIntervalSince1970: 1_800_000_000),
+        audioFileName: "\(id.uuidString).wav",
+        audioDurationMs: 1_000,
+        asrText: "live during backfill",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "recording",
+        errorMessage: nil
+    )
+    let callsDuringPreparation = pageCalls.snapshot()
+    #expect(callsDuringPreparation == 0)
+    workspace.recordDidChange(record, directory: fixture.recoveryURL.path)
+    batchRelease.signal()
+    await waitForHistoryCondition { workspace.indexPreparation == nil && !workspace.isLoadingIndex }
 }
 
 @Test
@@ -3097,6 +3263,31 @@ private final class PageCallCounter: @unchecked Sendable {
 
     func snapshot() -> Int {
         lock.lock(); defer { lock.unlock() }
+        return value
+    }
+}
+
+private final class PreparationBox: @unchecked Sendable {
+    private let lock = NSCondition()
+    private var value: RecoveryHistoryIndexPreparation?
+    private var seen = false
+    var isFirst: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        defer { seen = true }
+        return !seen
+    }
+    func signal(_ value: RecoveryHistoryIndexPreparation) {
+        lock.lock()
+        self.value = value
+        lock.broadcast()
+        lock.unlock()
+    }
+    func wait(timeout: TimeInterval = 1) -> RecoveryHistoryIndexPreparation? {
+        lock.lock()
+        defer { lock.unlock() }
+        let deadline = Date().addingTimeInterval(timeout)
+        while value == nil, Date() < deadline { lock.wait(until: deadline) }
         return value
     }
 }
