@@ -2798,6 +2798,9 @@ func searchAndFilterDuringIndexBackfillDoNotBypassPreparation() async throws {
 func indexBackfillPublishesIntermediateProgressAndCancellation() async throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 25)
     defer { fixture.remove() }
+    let progressPublished = DispatchSemaphore(value: 0)
+    let laterBatchEntered = DispatchSemaphore(value: 0)
+    let laterBatchRelease = DispatchSemaphore(value: 0)
     let calls = PageCallCounter()
     let workspace = HistoryWorkspaceModel(
         recoveryDirectoryURL: fixture.recoveryURL,
@@ -2815,12 +2818,28 @@ func indexBackfillPublishesIntermediateProgressAndCancellation() async throws {
         onPrepareIndexURLs: { urls, isCancelled in
             if isCancelled() { throw CancellationError() }
             _ = calls.increment()
-            return try fixture.store.prepareHistoryIndexBatch(urls: urls, isCancelled: isCancelled)
+            let preparation = try fixture.store.prepareHistoryIndexBatch(urls: urls, isCancelled: isCancelled)
+            if preparation.trustedIDs.count == 10 { progressPublished.signal() }
+            if preparation.trustedIDs.count == 20 {
+                laterBatchEntered.signal()
+                laterBatchRelease.wait()
+            }
+            return preparation
         }
     )
-    defer { workspace.cancel() }
+    defer {
+        progressPublished.signal()
+        laterBatchRelease.signal()
+        workspace.cancel()
+    }
 
     workspace.activate()
+    await withCheckedContinuation { continuation in
+        DispatchQueue.global().async {
+            progressPublished.wait()
+            continuation.resume()
+        }
+    }
     await waitForHistoryCondition(attempts: 1_000) { workspace.indexPreparation != nil }
     let first = try #require(workspace.indexPreparation)
     #expect(first.trustedIDs.count > 0)
@@ -2828,6 +2847,13 @@ func indexBackfillPublishesIntermediateProgressAndCancellation() async throws {
     #expect(first.candidateIDs.count == 25)
     #expect(!first.isComplete)
     #expect(first.pendingCandidates == 25 - first.trustedIDs.count)
+    await withCheckedContinuation { continuation in
+        DispatchQueue.global().async {
+            laterBatchEntered.wait()
+            continuation.resume()
+        }
+    }
+    laterBatchRelease.signal()
 
     workspace.cancel()
     let callsAtCancel = calls.snapshot()
@@ -3087,6 +3113,8 @@ func liveRecordDuringBackfillDoesNotTriggerFullPageRefresh() async throws {
     defer { fixture.remove() }
     let batchEntered = DispatchSemaphore(value: 0)
     let batchRelease = DispatchSemaphore(value: 0)
+    let laterBatchEntered = DispatchSemaphore(value: 0)
+    let laterBatchRelease = DispatchSemaphore(value: 0)
     let firstBatch = PreparationBox()
     let pageCalls = PageCallCounter()
     let workspace = HistoryWorkspaceModel(
@@ -3103,9 +3131,15 @@ func liveRecordDuringBackfillDoesNotTriggerFullPageRefresh() async throws {
         onHistoryIndexStatus: { try fixture.store.historyIndexStatus() },
         onPrepareIndexBatch: { limit, isCancelled in try fixture.store.prepareHistoryIndex(limit: limit, isCancelled: isCancelled) },
         onPrepareIndexURLs: { urls, isCancelled in
-            if firstBatch.isFirst {
+            let isFirst = firstBatch.isFirst
+            if isFirst {
                 batchEntered.signal()
                 batchRelease.wait()
+            } else if isCancelled() {
+                throw CancellationError()
+            } else {
+                laterBatchEntered.signal()
+                laterBatchRelease.wait()
             }
             if isCancelled() { throw CancellationError() }
             let preparation = try fixture.store.prepareHistoryIndexBatch(urls: urls, isCancelled: isCancelled)
@@ -3115,6 +3149,7 @@ func liveRecordDuringBackfillDoesNotTriggerFullPageRefresh() async throws {
     )
     defer {
         batchRelease.signal()
+        laterBatchRelease.signal()
         workspace.cancel()
     }
 
@@ -3127,6 +3162,12 @@ func liveRecordDuringBackfillDoesNotTriggerFullPageRefresh() async throws {
     }
     await waitForHistoryCondition(attempts: 1_000) { (workspace.indexPreparation?.trustedIDs.count ?? 0) >= 10 }
     batchRelease.signal()
+    await withCheckedContinuation { continuation in
+        DispatchQueue.global().async {
+            laterBatchEntered.wait()
+            continuation.resume()
+        }
+    }
     let id = UUID()
     let record = RecoveryRecord(
         id: id,
@@ -3143,7 +3184,11 @@ func liveRecordDuringBackfillDoesNotTriggerFullPageRefresh() async throws {
     let callsDuringPreparation = pageCalls.snapshot()
     #expect(callsDuringPreparation == 0)
     workspace.recordDidChange(record, directory: fixture.recoveryURL.path)
-    batchRelease.signal()
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(workspace.isPreparingIndex)
+    #expect(workspace.indexPreparation != nil)
+    #expect(pageCalls.snapshot() == callsDuringPreparation)
+    laterBatchRelease.signal()
     await waitForHistoryCondition { workspace.indexPreparation == nil && !workspace.isLoadingIndex }
 }
 

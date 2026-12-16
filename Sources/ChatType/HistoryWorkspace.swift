@@ -73,6 +73,7 @@ final class HistoryWorkspaceModel: ObservableObject {
     @Published private(set) var loadOlderError: String?
     @Published private(set) var recordError: String?
     @Published private(set) var indexPreparation: RecoveryHistoryIndexPreparation?
+    @Published private(set) var isPreparingIndex = false
 
     nonisolated static let pageSize = 10
 
@@ -169,6 +170,7 @@ final class HistoryWorkspaceModel: ObservableObject {
         let generation = UUID()
         indexPreparationGeneration = generation
         indexPreparationCancelled.set(false)
+        isPreparingIndex = true
         criteriaTask?.cancel()
         indexTask?.cancel()
         indexPreparationWorker?.cancel()
@@ -270,6 +272,7 @@ final class HistoryWorkspaceModel: ObservableObject {
             guard self.indexPreparationGeneration == generation else { return }
             switch result {
             case .success(let incomplete):
+                self.isPreparingIndex = false
                 if incomplete != nil {
                     self.indexPreparation = incomplete
                     self.isLoadingIndex = false
@@ -282,6 +285,7 @@ final class HistoryWorkspaceModel: ObservableObject {
                     }
                 }
             case .failure(let error):
+                self.isPreparingIndex = false
                 self.indexPreparation = RecoveryHistoryIndexPreparation(
                     journalFilesRead: 0,
                     hadIndexBefore: true,
@@ -361,6 +365,7 @@ final class HistoryWorkspaceModel: ObservableObject {
         indexPreparationWorker?.cancel()
         indexPreparationGeneration = UUID()
         indexPreparationCancelled.set(true)
+        isPreparingIndex = false
         indexPreparationWorker = nil
         olderTask?.cancel()
         olderWorker?.cancel()
@@ -570,7 +575,7 @@ final class HistoryWorkspaceModel: ObservableObject {
         } else if selectedRecordID == nil {
             reconcileSelection()
         }
-        if !isKnownRecord && hasActivated && indexPreparation == nil {
+        if !isKnownRecord && hasActivated && !isPreparingIndex && indexPreparation == nil {
             refreshTotalCount()
         }
     }
