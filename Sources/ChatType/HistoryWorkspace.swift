@@ -186,11 +186,20 @@ final class HistoryWorkspaceModel: ObservableObject {
         nextCursor = nil
         hasMore = false
         let statusLoader = onHistoryIndexStatus
+        let indexPreparer = onPrepareIndex
         let urlBatchPreparer = onPrepareIndexURLs
         let worker = Task.detached(priority: .utility) { () -> Result<RecoveryHistoryIndexPreparation?, Error> in
             do {
-                let initialStatus = try statusLoader()
-                if initialStatus.isComplete { return .success(nil) }
+                let status = try statusLoader()
+                if status.isComplete {
+                    await MainActor.run {
+                        guard self.indexPreparationGeneration == generation else { return }
+                        self.isPreparingIndex = true
+                    }
+                    _ = try await Task.detached(priority: .utility) { try indexPreparer() }.value
+                    return .success(nil)
+                }
+                let initialStatus = status
                 let root = self.recoveryDirectoryURL.appendingPathComponent("Records", isDirectory: true)
                 let allURLs = (try? FileManager.default.contentsOfDirectory(
                     at: root,
@@ -260,7 +269,18 @@ final class HistoryWorkspaceModel: ObservableObject {
                     trustedIDs.formUnion(persisted.trustedIDs)
                 }
                 let finalStatus = try statusLoader()
-                return finalStatus.isComplete ? .success(nil) : .success(lastPreparation)
+                if finalStatus.isComplete { return .success(nil) }
+                try indexPreparer()
+                let statusAfterPreparation = try statusLoader()
+                if statusAfterPreparation.isComplete { return .success(nil) }
+                return .success(lastPreparation ?? RecoveryHistoryIndexPreparation(
+                    journalFilesRead: 0,
+                    hadIndexBefore: true,
+                    usedIndex: false,
+                    trustedIDs: statusAfterPreparation.trustedIDs,
+                    candidateIDs: statusAfterPreparation.candidateIDs,
+                    isComplete: false
+                ))
             } catch {
                 return .failure(error)
             }
@@ -290,7 +310,7 @@ final class HistoryWorkspaceModel: ObservableObject {
                     journalFilesRead: 0,
                     hadIndexBefore: true,
                     usedIndex: false,
-                    candidateIDs: (try? self.onHistoryIndexStatus().candidateIDs) ?? [],
+                    candidateIDs: [],
                     isComplete: false
                 )
                 if !Task.isCancelled {

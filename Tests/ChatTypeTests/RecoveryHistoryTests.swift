@@ -1400,6 +1400,38 @@ func largePatchAppendMeasuresRealAndNetBytes() throws {
 }
 
 @Test
+func timestampPatchCompactsAfterSteadyStateUpdates() throws {
+    let fixture = try SyntheticRecoveryHistoryFixture(count: 2_000)
+    defer { fixture.remove() }
+    let store = fixture.store
+    let patchURL = fixture.recoveryURL.appendingPathComponent("history-timestamps.jsonl")
+    var lineCount = 0
+    for id in fixture.sortedIDs {
+        let source = recordingAudioURL(for: id, recoveryURL: fixture.recoveryURL)
+        try store.record(RecoveryRecordInput(
+            timestamp: fixture.recordTimestamp(index: fixture.sortedIDs.firstIndex(of: id) ?? 0),
+            sourceAudioURL: source,
+            durationMs: 1_000,
+            asrText: "synthetic \(id)",
+            polishText: nil,
+            appName: nil,
+            appBundleIdentifier: nil,
+            outcome: "pasted",
+            errorMessage: nil
+        ))
+        if let text = try? String(contentsOf: patchURL, encoding: .utf8) {
+            lineCount = text.split(separator: "\n").count
+            if lineCount >= 2_000 { break }
+        }
+    }
+    #expect(lineCount == 2_000)
+    _ = try store.historyIndexStatus()
+    let compactedLines = try? String(contentsOf: patchURL, encoding: .utf8).split(separator: "\n").count
+    #expect(compactedLines == nil || compactedLines == 0)
+    #expect(try store.historyIndexStatus().isComplete)
+}
+
+@Test
 func concurrentStoresAppendCompletePatchLines() async throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 2)
     defer { fixture.remove() }
@@ -2307,10 +2339,11 @@ func duplicateHistoryIndexIDsAreRevalidatedFromOriginalJournals() throws {
     for id in ids {
         try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: fixture.journalURL(id).path)
     }
+    let truth = try fixture.store.loadRecent(limit: 3)
     let entries: [[String: Any]] = ids.enumerated().map { index, id in
         [
             "id": id.uuidString,
-            "timestamp": "2026-12-14T00:00:0\(index)Z",
+            "timestamp": ISO8601DateFormatter().string(from: truth.first(where: { $0.id == id })?.timestamp ?? Date()),
             "modificationTime": modified.timeIntervalSinceReferenceDate,
             "timestampIsVerified": true,
             "unreadable": false
@@ -2325,6 +2358,14 @@ func duplicateHistoryIndexIDsAreRevalidatedFromOriginalJournals() throws {
     #expect(status.candidateRecordCount == 3)
     let firstPage = try reopened.loadHistoryPage(limit: 1, after: nil, filter: .all, query: "")
     #expect(firstPage.records.first?.id == ids[2])
+
+    var conflicting = entries
+    conflicting[2]["timestamp"] = "2000-01-01T00:00:00Z"
+    try JSONSerialization.data(withJSONObject: conflicting + [entries[2]]).write(
+        to: fixture.recoveryURL.appendingPathComponent("history-timestamps.json")
+    )
+    let revalidated = RecoveryStore(directoryURL: fixture.recoveryURL)
+    #expect(try revalidated.loadHistoryPage(limit: 1, after: nil, filter: .all, query: "").records.first?.id == ids[2])
 
     let appendedID = UUID()
     let source = fixture.recoveryURL.appendingPathComponent("Audio/\(appendedID.uuidString).wav")
@@ -3288,6 +3329,40 @@ func indexBackfillRecoversAfterWriteFailure() async throws {
 }
 
 @Test @MainActor
+func legacyOnlyIndexWithoutJournalsReportsIncompletePreparation() async throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ChatTypeSyntheticHistory-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(
+        at: root.appendingPathComponent("Audio", isDirectory: true),
+        withIntermediateDirectories: true
+    )
+    let id = UUID()
+    let record = RecoveryRecord(
+        id: id,
+        timestamp: Date(timeIntervalSince1970: 1_700_000_000),
+        audioFileName: "\(id.uuidString).wav",
+        audioDurationMs: 1_000,
+        asrText: "legacy",
+        polishText: nil,
+        appName: nil,
+        appBundleIdentifier: nil,
+        outcome: "pasted",
+        errorMessage: nil
+    )
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try (encoder.encode(record) + Data([0x0A]))
+        .write(to: root.appendingPathComponent("recovery-history.jsonl"))
+    let store = RecoveryStore(directoryURL: root)
+    let status = try store.historyIndexStatus()
+    #expect(status.candidateIDs == [id])
+    let preparation = try store.prepareHistoryIndexBatch(urls: [])
+    #expect(preparation.isComplete)
+    #expect(preparation.trustedIDs == [id])
+}
+
+@Test @MainActor
 func cancelledIndexPreparationDoesNotPublishStaleProgress() async throws {
     let fixture = try SyntheticRecoveryHistoryFixture(count: 25)
     defer { fixture.remove() }
@@ -3366,6 +3441,30 @@ private final class PreparationBox: @unchecked Sendable {
         lock.unlock()
     }
     func wait(timeout: TimeInterval = 1) -> RecoveryHistoryIndexPreparation? {
+        lock.lock()
+        defer { lock.unlock() }
+        let deadline = Date().addingTimeInterval(timeout)
+        while value == nil, Date() < deadline { lock.wait(until: deadline) }
+        return value
+    }
+}
+
+private final class PreparedBox: @unchecked Sendable {
+    private let lock = NSCondition()
+    private var value: Any?
+    func signal(_ value: RecoveryHistoryIndexPreparation) {
+        signalValue(value)
+    }
+    func signal(_ value: RecoveryHistoryIndexStatus) {
+        signalValue(value)
+    }
+    private func signalValue(_ value: Any?) {
+        lock.lock()
+        self.value = value
+        lock.broadcast()
+        lock.unlock()
+    }
+    func wait(timeout: TimeInterval = 1) -> Any? {
         lock.lock()
         defer { lock.unlock() }
         let deadline = Date().addingTimeInterval(timeout)
