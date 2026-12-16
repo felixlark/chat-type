@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.3 (161)
+
+- Increment the build number for the integrated mainline paste-capability and clipboard-ownership fixes so the next install candidate is higher than the active build 160.
+
 ## Unreleased
 
 - Capture empty native text targets only from a definite empty value or `AXPlaceholderValue` with zero characters, cross-check `AXNumberOfCharacters` when available, never use `AXTitle` as a placeholder, and fall back if a later readable selection differs from the frozen anchor. Route every captured text control through one verified native paste.
