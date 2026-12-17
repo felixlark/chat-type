@@ -78,12 +78,12 @@ final class HistoryWorkspaceModel: ObservableObject {
     nonisolated static let pageSize = 10
 
     private let recoveryDirectoryURL: URL
-    private let onLoadPage: @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage
-    private let onPrepareIndex: @Sendable () throws -> Void
-    private let onHistoryIndexStatus: @Sendable () throws -> RecoveryHistoryIndexStatus
-    private let onPrepareIndexBatch: @Sendable (Int, @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation
-    private let onPrepareIndexURLs: @Sendable ([URL], @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation
-    private let onLoadRecord: @Sendable (UUID) throws -> RecoveryRecord?
+    private let onLoadPage: @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) async throws -> RecoveryHistoryIndexPage
+    private let onPrepareIndex: @Sendable () async throws -> Void
+    private let onHistoryIndexStatus: @Sendable () async throws -> RecoveryHistoryIndexStatus
+    private let onPrepareIndexBatch: @Sendable (Int, @escaping @Sendable () -> Bool) async throws -> RecoveryHistoryIndexPreparation
+    private let onPrepareIndexURLs: @Sendable ([URL], @escaping @Sendable () -> Bool) async throws -> RecoveryHistoryIndexPreparation
+    private let onLoadRecord: @Sendable (UUID) async throws -> RecoveryRecord?
     private var indexPreparationWorker: Task<Result<RecoveryHistoryIndexPreparation?, Error>, Never>?
     private var indexWorker: Task<Result<RecoveryHistoryIndexPage, Error>, Never>?
     private var indexPreparationGeneration = UUID()
@@ -107,14 +107,14 @@ final class HistoryWorkspaceModel: ObservableObject {
 
     init(
         recoveryDirectoryURL: URL,
-        onLoadPage: @escaping @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage,
-        onLoadRecord: @escaping @Sendable (UUID) throws -> RecoveryRecord?,
-        onPrepareIndex: @escaping @Sendable () throws -> Void = {},
-        onHistoryIndexStatus: @escaping @Sendable () throws -> RecoveryHistoryIndexStatus = { .complete },
-        onPrepareIndexBatch: @escaping @Sendable (Int, @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation = { _, _ in
+        onLoadPage: @escaping @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) async throws -> RecoveryHistoryIndexPage,
+        onLoadRecord: @escaping @Sendable (UUID) async throws -> RecoveryRecord?,
+        onPrepareIndex: @escaping @Sendable () async throws -> Void = {},
+        onHistoryIndexStatus: @escaping @Sendable () async throws -> RecoveryHistoryIndexStatus = { .complete },
+        onPrepareIndexBatch: @escaping @Sendable (Int, @escaping @Sendable () -> Bool) async throws -> RecoveryHistoryIndexPreparation = { _, _ in
             RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
         },
-        onPrepareIndexURLs: @escaping @Sendable ([URL], @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation = { _, _ in
+        onPrepareIndexURLs: @escaping @Sendable ([URL], @escaping @Sendable () -> Bool) async throws -> RecoveryHistoryIndexPreparation = { _, _ in
             RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
         }
     ) {
@@ -187,9 +187,9 @@ final class HistoryWorkspaceModel: ObservableObject {
         hasMore = false
         let statusLoader = onHistoryIndexStatus
         let urlBatchPreparer = onPrepareIndexURLs
-        let worker = Task.detached(priority: .utility) { () -> Result<RecoveryHistoryIndexPreparation?, Error> in
+        let worker = Task.detached(priority: .utility) { () async -> Result<RecoveryHistoryIndexPreparation?, Error> in
             do {
-                let status = try statusLoader()
+                let status = try await statusLoader()
                 if status.isComplete {
                     await MainActor.run {
                         guard self.indexPreparationGeneration == generation else { return }
@@ -228,7 +228,7 @@ final class HistoryWorkspaceModel: ObservableObject {
                         slice = Array(added.prefix(Self.pageSize))
                     }
                     if slice.isEmpty {
-                        let legacyPreparation = try urlBatchPreparer([]) {
+                        let legacyPreparation = try await urlBatchPreparer([]) {
                             Task.isCancelled || self.indexPreparationCancelled.current
                         }
                         lastPreparation = RecoveryHistoryIndexPreparation(
@@ -250,7 +250,7 @@ final class HistoryWorkspaceModel: ObservableObject {
                     }
                     processedIDs.formUnion(slice.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
                     let batch: RecoveryHistoryIndexPreparation
-                    batch = try urlBatchPreparer(slice) {
+                    batch = try await urlBatchPreparer(slice) {
                         Task.isCancelled || self.indexPreparationCancelled.current
                     }
                     let persisted = RecoveryHistoryIndexPreparation(
@@ -286,9 +286,9 @@ final class HistoryWorkspaceModel: ObservableObject {
                     }
                     trustedIDs.formUnion(persisted.trustedIDs)
                 }
-                let finalStatus = try statusLoader()
+                let finalStatus = try await statusLoader()
                 if finalStatus.isComplete { return .success(nil) }
-                let statusAfterPreparation = try statusLoader()
+                let statusAfterPreparation = try await statusLoader()
                 if statusAfterPreparation.isComplete { return .success(nil) }
                 return .success(lastPreparation ?? RecoveryHistoryIndexPreparation(
                     journalFilesRead: 0,
@@ -411,11 +411,13 @@ final class HistoryWorkspaceModel: ObservableObject {
         olderWorker?.cancel()
         olderWorker = nil
         olderTask = nil
-        let worker = Task.detached(priority: .utility) {
-            Result {
-                try prepare()
+        let worker = Task.detached(priority: .utility) { () async -> Result<RecoveryHistoryIndexPage, Error> in
+            do {
+                try await prepare()
                 guard !Task.isCancelled else { throw CancellationError() }
-                return try loader(Self.pageSize, nil, filter, query)
+                return .success(try await loader(Self.pageSize, nil, filter, query))
+            } catch {
+                return .failure(error)
             }
         }
         indexWorker = worker
@@ -490,10 +492,12 @@ final class HistoryWorkspaceModel: ObservableObject {
         olderTask?.cancel()
         olderWorker?.cancel()
         olderTask = Task { [weak self] in
-            let worker = Task.detached(priority: .utility) {
-                Result {
+            let worker = Task.detached(priority: .utility) { () async -> Result<RecoveryHistoryIndexPage, Error> in
+                do {
                     guard !Task.isCancelled else { throw CancellationError() }
-                    return try loader(Self.pageSize, nextCursor, filter, query)
+                    return .success(try await loader(Self.pageSize, nextCursor, filter, query))
+                } catch {
+                    return .failure(error)
                 }
             }
             self?.olderWorker = worker
@@ -554,8 +558,12 @@ final class HistoryWorkspaceModel: ObservableObject {
         let loader = onLoadRecord
         recordTask?.cancel()
         recordTask = Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) {
-                Result { try loader(id) }
+            let result = await Task.detached(priority: .userInitiated) { () async -> Result<RecoveryRecord?, Error> in
+                do {
+                    return .success(try await loader(id))
+                } catch {
+                    return .failure(error)
+                }
             }.value
             guard let self, self.recordGeneration == generation, self.selectedRecordID == id else { return }
             self.isLoadingRecord = false
@@ -641,8 +649,12 @@ final class HistoryWorkspaceModel: ObservableObject {
         let loader = onLoadPage
         countRefreshTask?.cancel()
         countRefreshTask = Task { [weak self] in
-            let result = await Task.detached(priority: .utility) {
-                Result { try loader(1, nil, .all, "") }
+            let result = await Task.detached(priority: .utility) { () async -> Result<RecoveryHistoryIndexPage, Error> in
+                do {
+                    return .success(try await loader(1, nil, .all, ""))
+                } catch {
+                    return .failure(error)
+                }
             }.value
             guard let self, self.countGeneration == generation else { return }
             if case .success(let page) = result {
