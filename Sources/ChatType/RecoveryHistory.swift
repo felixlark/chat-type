@@ -358,6 +358,26 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Verify the original file of a completed dictation captured in a target application.
+    func verifiedCompletedRecording(_ url: URL) -> URL? {
+        let selected = url.standardizedFileURL
+        guard selected.deletingLastPathComponent().path == audioDirectoryURL.standardizedFileURL.path,
+              let attributes = try? selected.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              attributes.isRegularFile == true, attributes.isSymbolicLink == false,
+              selected.pathExtension.lowercased() == "wav",
+              let id = UUID(uuidString: selected.deletingPathExtension().lastPathComponent),
+              let record = try? loadRecord(id: id),
+              selected.lastPathComponent == record.audioFileName,
+              record.parentRecordID == nil,
+              record.appBundleIdentifier != nil,
+              record.outcome == "pasted" || record.outcome == "clipboard",
+              let expected = record.audioSHA256,
+              (try? Self.checksum(selected)) == expected else {
+            return nil
+        }
+        return selected
+    }
+
     /// Import external audio once, before processing, so every attempt keeps one
     /// owned audio identity. Original files are never removed.
     func adopt(_ audio: RecordedAudio) throws -> RecordedAudio {

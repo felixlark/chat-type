@@ -5,8 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_BUNDLE="/Applications/ChatType.app"
 
 if [[ $# -lt 1 ]]; then
-  echo "Usage: $0 <audio-file-1> [audio-file-2 ...]"
-  echo "Example: $0 ~/bench/3s.wav ~/bench/10s.wav ~/bench/30s.wav"
+  echo "Usage: $0 <authorized-original-history-wav> [authorized-original-history-wav ...]"
   exit 1
 fi
 
@@ -18,7 +17,7 @@ fi
 audio_csv=""
 for path in "$@"; do
   if [[ ! -f "$path" ]]; then
-    echo "Missing audio file: $path" >&2
+    echo "An explicitly selected History audio file is missing." >&2
     exit 1
   fi
   if [[ -n "$audio_csv" ]]; then
@@ -32,6 +31,7 @@ PY
 done
 
 output_directory="$(mktemp -d /tmp/ChatTypeBenchmark.XXXXXX)"
+trap 'rm -rf -- "$output_directory"' EXIT
 stdout_file="$output_directory/stdout.log"
 stderr_file="$output_directory/stderr.log"
 
@@ -48,4 +48,8 @@ if [[ -s "$stdout_file" ]]; then
 fi
 if [[ -s "$stderr_file" ]]; then
   sed -n '1,400p' "$stderr_file" >&2
+fi
+
+if [[ ! -s "$stdout_file" ]] || grep -q "^Benchmark failed:" "$stdout_file"; then
+  exit 1
 fi

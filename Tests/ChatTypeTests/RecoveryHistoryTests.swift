@@ -46,6 +46,41 @@ func recoveryStoreRecordsAudioAsrAndPolishCopyItems() throws {
 }
 
 @Test
+func recoveryStoreVerifiesOnlyIntactCompletedBenchmarkOriginals() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = RecoveryStore(directoryURL: root)
+    let original = try store.beginRecording()
+    // The check verifies provenance and integrity without decoding or playing audio.
+    let bytes = Data("checksum fixture".utf8)
+    try bytes.write(to: original)
+    #expect(store.verifiedCompletedRecording(original) == nil)
+
+    try store.record(RecoveryRecordInput(
+        timestamp: .now,
+        sourceAudioURL: original,
+        durationMs: 1000,
+        asrText: nil,
+        polishText: nil,
+        appName: "Notes",
+        appBundleIdentifier: "com.apple.Notes",
+        outcome: "pasted",
+        errorMessage: nil
+    ))
+    #expect(store.verifiedCompletedRecording(original)?.path == original.path)
+
+    let copy = root.appendingPathComponent(original.lastPathComponent)
+    try bytes.write(to: copy)
+    #expect(store.verifiedCompletedRecording(copy) == nil)
+
+    try Data("modified fixture".utf8).write(to: original)
+    #expect(store.verifiedCompletedRecording(original) == nil)
+    try FileManager.default.removeItem(at: original)
+    try FileManager.default.createSymbolicLink(at: original, withDestinationURL: copy)
+    #expect(store.verifiedCompletedRecording(original) == nil)
+}
+
+@Test
 func recoveryStoreDisplayLimitNeverPrunesOldAudio() throws {
     let root = FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString, isDirectory: true)

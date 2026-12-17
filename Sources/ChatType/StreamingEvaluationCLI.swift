@@ -27,6 +27,9 @@ enum StreamingEvaluationCLI {
         }
         guard let source = options["--audio"], let destination = options["--output"],
               let snapshot = options["--config-snapshot"] else { throw EvaluationError.invalidArguments }
+        guard let sourceURL = RecoveryStore().verifiedCompletedRecording(URL(fileURLWithPath: source)) else {
+            throw BenchmarkError.invalidHistoryRecording
+        }
         let config = try JSONDecoder().decode(AppConfig.self, from: Data(contentsOf: URL(fileURLWithPath: snapshot)))
         let t = config.transcription
         guard (t.provider == .doubaoIME && t.textPolish.provider == .doubaoIME)
@@ -39,7 +42,6 @@ enum StreamingEvaluationCLI {
               !FileManager.default.fileExists(atPath: archive.path) else { throw EvaluationError.outputExists }
         try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true,
                                               attributes: [.posixPermissions: 0o700])
-        let sourceURL = URL(fileURLWithPath: source)
         let reader = try DoubaoFilePCM(url: sourceURL)
         var pcm = Data()
         while let frame = try reader.next() { pcm.append(frame) }

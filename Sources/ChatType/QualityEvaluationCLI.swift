@@ -105,6 +105,14 @@ enum QualityEvaluationCLI {
               config.transcription.textPolish.mode != .disabled else {
             throw EvaluationError.unapprovedProvider
         }
+        let recovery = RecoveryStore()
+        let audioByCase = try Dictionary(uniqueKeysWithValues: suite.cases.map { fixture in
+            let path = URL(fileURLWithPath: fixture.audio, relativeTo: suiteURL.deletingLastPathComponent())
+            guard let original = recovery.verifiedCompletedRecording(path) else {
+                throw BenchmarkError.invalidHistoryRecording
+            }
+            return (fixture.id, original)
+        })
         if let path = options["--context-output"] {
             let prompt = TranscriptionPromptBuilder().buildPrompt(
                 hintTerms: config.transcription.prioritizedHintTerms + config.transcription.promptHintTerms)
@@ -138,7 +146,7 @@ enum QualityEvaluationCLI {
             } else {
                 fixture = suite.cases[index % suite.cases.count]
             }
-            let audioURL = suiteURL.deletingLastPathComponent().appendingPathComponent(fixture.audio)
+            guard let audioURL = audioByCase[fixture.id] else { throw EvaluationError.unknownCase }
             let audio = RecordedAudio(fileURL: audioURL, durationMs: Int(fixture.durationSeconds * 1000))
             let model = entry?.model ?? "chatgpt-account-asr"
             let run = entry?.run ?? (index / suite.cases.count + 1)
