@@ -748,7 +748,12 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
         HistoryRecordPresentation.formatDuration(audioDurationMs)
     }
 
-    init(record: RecoveryRecord, recoveryDirectoryURL: URL) {
+    init(
+        record: RecoveryRecord,
+        recoveryDirectoryURL: URL,
+        audioAvailable: Bool? = nil,
+        locale: Locale = .current
+    ) {
         id = record.id
         timestamp = record.timestamp
         audioFileName = record.audioFileName
@@ -760,43 +765,27 @@ struct RecoveryHistorySummary: Identifiable, Sendable, Equatable {
         asrText = record.asrText
         polishText = record.polishText
         attemptCount = record.attempts?.count ?? 0
-        let audioURL = record.audioURL(baseDirectory: recoveryDirectoryURL)
-        audioAvailable = FileManager.default.fileExists(atPath: audioURL.path)
+        if let audioAvailable {
+            self.audioAvailable = audioAvailable
+        } else {
+            let audioURL = record.audioURL(baseDirectory: recoveryDirectoryURL)
+            self.audioAvailable = FileManager.default.fileExists(atPath: audioURL.path)
+        }
 
         let primary = record.attempts?.last(where: { $0.resolvedKind == .full })
             ?? record.attempts?.last
         primaryAttemptID = primary?.id
-        let presentation = HistoryRecordPresentation(
-            record: record,
-            selectedAttemptID: primary?.id,
-            audioAvailable: audioAvailable
-        )
-        stageStates = presentation.stages.isEmpty
-            ? Array(repeating: .unavailable, count: HistoryStagePosition.allCases.count)
-            : presentation.stages.map(\.state)
-        let dateText = [
-            timestamp.formatted(date: .numeric, time: .shortened),
-            timestamp.formatted(date: .abbreviated, time: .omitted),
-            timestamp.formatted(date: .numeric, time: .omitted)
-        ]
-        searchableText = ([
-            record.asrText,
-            record.polishText,
-            SensitiveTextRedactor.redact(record.errorMessage),
-            record.appName,
-            record.attempts?.flatMap { attempt in
-                [
-                    attempt.stages.asrText,
-                    attempt.stages.polishInput,
-                    attempt.stages.polishOutput,
-                    attempt.stages.correctionInput,
-                    attempt.stages.finalText
-                ].compactMap { $0 }
-            }.joined(separator: "\n")
-        ] + dateText)
-        .compactMap { $0 }
-        .joined(separator: "\n")
-        .lowercased()
+        if let primary {
+            let presentation = HistoryRecordPresentation(
+                record: record,
+                selectedAttemptID: primary.id,
+                audioAvailable: self.audioAvailable
+            )
+            stageStates = presentation.stages.map(\.state)
+        } else {
+            stageStates = Array(repeating: .unavailable, count: HistoryStagePosition.allCases.count)
+        }
+        searchableText = historySearchText(record: record, locale: locale)
     }
 }
 
