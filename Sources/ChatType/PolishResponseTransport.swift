@@ -13,8 +13,25 @@ final class PolishRedirectPolicy: NSObject, URLSessionTaskDelegate, Sendable {
 enum PolishResponseTransport {
     private static let session = URLSession(configuration: .ephemeral, delegate: PolishRedirectPolicy(), delegateQueue: nil)
 
+    struct TLSConnectionFailure: LocalizedError {
+        var errorDescription: String? {
+            "ChatGPT 润色 TLS 连接失败（-1200），未收到响应头。请稍后重试。"
+        }
+    }
+
+    // Keep body/stream errors outside this boundary. Replaying a partially
+    // consumed response could duplicate work even when the error code matches.
+    static func openResponse<T>(_ request: URLRequest, using open: (URLRequest) async throws -> T) async throws -> T {
+        do {
+            return try await open(request)
+        } catch let error as URLError where request.url?.host == "chatgpt.com"
+            && error.code == .secureConnectionFailed {
+            throw TLSConnectionFailure()
+        }
+    }
+
     static func load(_ request: URLRequest) async throws -> (Data, URLResponse) {
-        let (bytes, response) = try await session.bytes(for: request)
+        let (bytes, response) = try await openResponse(request) { try await session.bytes(for: $0) }
         defer { bytes.task.cancel() }
         let http = response as? HTTPURLResponse
         if let trace = ProcessingTrace.current, let call = ProcessingTrace.polishCall, let attempt = ProcessingTrace.httpAttempt {

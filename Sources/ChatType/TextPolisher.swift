@@ -436,14 +436,23 @@ struct OpenAICompatibleTextPolisher: TextPolishing {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        do {
-            return try await executeResponsesRequest(request)
-        } catch let error as TextPolishHTTPError where error.shouldRefreshAuthToken {
-            let credentialStarted = ProcessingTiming.now()
-            let refreshedToken = try await chatGPTAuthProvider?.refreshAccessToken() ?? token
-            if let call = ProcessingTrace.polishCall { ProcessingTrace.current?.recordCredentials(call: call, since: credentialStarted) }
-            request.setValue("Bearer \(refreshedToken)", forHTTPHeaderField: "Authorization")
-            return try await executeResponsesRequest(request)
+        // Each recovery is available once per polish call, including across a 401.
+        var retriedTLS = false
+        var refreshedAuth = false
+        while true {
+            try Task.checkCancellation()
+            do {
+                return try await executeResponsesRequest(request)
+            } catch is PolishResponseTransport.TLSConnectionFailure where !retriedTLS {
+                retriedTLS = true
+            } catch let error as TextPolishHTTPError where error.shouldRefreshAuthToken && !refreshedAuth {
+                try Task.checkCancellation()
+                refreshedAuth = true
+                let credentialStarted = ProcessingTiming.now()
+                let refreshedToken = try await chatGPTAuthProvider?.refreshAccessToken() ?? token
+                if let call = ProcessingTrace.polishCall { ProcessingTrace.current?.recordCredentials(call: call, since: credentialStarted) }
+                request.setValue("Bearer \(refreshedToken)", forHTTPHeaderField: "Authorization")
+            }
         }
     }
 
