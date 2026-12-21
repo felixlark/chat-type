@@ -425,3 +425,51 @@ func textPolishGlossaryKeepsOriginalMatchOrderAndBudgetOnUnicodeCorpus() {
         }
     }
 }
+
+@Test(arguments: ["recover", "persistent", "certificate", "stream", "cancel", "auth", "403"])
+func chatGPTPolishTLSRecovery(scenario: String) async throws {
+    var config = TextPolishConfig()
+    config.chatGPTAuthEnabled = true
+    config.chatGPTResponseURL = "https://chatgpt.com/backend-api/codex/responses"
+    let capture = RequestCapture()
+    let auth = FakeChatGPTAuthManager(refreshTokens: [.success("renewed")])
+    let polisher = OpenAICompatibleTextPolisher(
+        config: config, chatGPTAuthProvider: auth, chatGPTAuthAvailable: true,
+        dataLoader: { request in
+            capture.append(request, body: request.httpBody?.base64EncodedString() ?? "")
+            let count = capture.urls().count
+            if scenario == "stream" { throw URLError(.secureConnectionFailed) }
+            let status = try await PolishResponseTransport.openResponse(request) { _ -> Int in
+                if scenario == "certificate" { throw URLError(.serverCertificateUntrusted) }
+                if scenario == "403" { return 403 }
+                if scenario == "auth", count == 2 { return 401 }
+                if scenario == "cancel" { withUnsafeCurrentTask { $0?.cancel() } }
+                if count == 1 || scenario != "recover" { throw URLError(.secureConnectionFailed) }
+                return 200
+            }
+            return (Data(#"{"status":"completed","output_text":"完成"}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        }
+    )
+    do {
+        let result = try await Task {
+            try await polisher.polish(text: "完成", terminologyEntries: [], hintTerms: [])
+        }.value
+        #expect(scenario == "recover")
+        #expect(result.text == "完成")
+    } catch {
+        switch scenario {
+        case "persistent", "auth": #expect(error is PolishResponseTransport.TLSConnectionFailure)
+        case "certificate": #expect((error as? URLError)?.code == .serverCertificateUntrusted)
+        case "stream": #expect((error as? URLError)?.code == .secureConnectionFailed)
+        case "cancel": #expect(error is CancellationError)
+        case "403": #expect(error.localizedDescription.contains("403"))
+        default: throw error
+        }
+    }
+    let expected = ["recover": 2, "persistent": 2, "auth": 3][scenario] ?? 1
+    #expect(capture.urls() == Array(repeating: config.chatGPTResponseURL, count: expected))
+    #expect(Set(capture.bodies()).count == 1)
+    #expect(auth.refreshCallCount == (scenario == "auth" ? 1 : 0))
+    #expect(capture.authorizations().last == (scenario == "auth" ? "Bearer renewed" : "Bearer desktop-token"))
+}
