@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify frozen audio/source provenance; keep acoustic and intent reviews explicit."""
+"""Read-only provenance audit of the retired November 2026 research corpus."""
 
 import argparse
 import hashlib
