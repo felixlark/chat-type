@@ -1,3 +1,9 @@
+## 粘贴提示与恢复（162）
+
+录音开始时保留原控件的占位提示。只有原值与占位提示一致、字符数明确为零、光标在开头，才允许提示消失后在同一空控件继续粘贴。发键前仍两次校验窗口、焦点、选区、编辑权限和内容。只发一次，按全文核对，不以长度相同判成功。
+
+粘贴回退或结果不明时立即清除字幕，状态提示在 2 秒后消失。看到“已复制，未粘贴”时可手动粘贴。看到“请核对输入框”时先检查原文，避免重复。看到“终稿已存历史”或剪贴板已改变时，可从 History 复制完整终稿。已确认粘贴的字幕正常绘制后保留 1.5 秒，未收到绘制回执也会自动收起。新录音不受上次计时影响。
+
 ## Capability-based native paste (2026-12-07)
 
 Native text controls can expose a focused editable area without a readable selected range. The prior capture path treated that missing range as proof that no editable target existed and copied the transcript without sending a paste. Capture now uses Accessibility capabilities instead of an application identity. Standard text roles require explicit `AXIsEditable` or a writable `AXValue`; a writable selection alone is not insertion evidence because read-only text views can expose one. Other roles require explicit editable state plus a writable value or selection. Secure text fields and controls that explicitly report themselves as non-editable remain excluded. The same capability scan is repeated immediately before the paste event; a control that becomes secure, read-only, disabled, or otherwise non-insertable during recording receives no key event and falls back to the clipboard.
@@ -62,7 +68,7 @@ DeepSeek ASR 是整文件接口，不支持流式识别，也没有 prompt 或�
 
 同次会话锁定屏幕身份，持续读取该屏幕当前安全区域；切焦点不停录、不跳到新屏幕。菜单栏和摄像头区域使用Apple [safeAreaInsets](https://developer.apple.com/documentation/appkit/nsscreen/safeareainsets)及[visibleFrame](https://developer.apple.com/documentation/appkit/nsscreen/visibleframe)。停录后字幕补齐ASR末尾，封存后即交接一次终稿，不为阅读等待而延迟粘贴；注入返回后建立新的字幕显示代次，即使同字串也以该代次的实际绘制回执起算1.5秒，再关闭字幕与HUD。取消、下一次录音和历史重跑隔离旧绘制回执及旧关闭任务。
 
-原生粘贴仍只发一次。初始150ms后，如完整回读尚未一致，按既有1秒UI响应参数另开回执观察窗口、每25ms再读原控件。同步AX IPC可能超过观察窗口，未确认时主界面可能短暂等待；不改变识别时长。只有确认后才恢复仍归本次写入占用的旧剪贴板；未知时保留终稿和剪贴板，显示“请核对输入框”，不伪报失败/成功，不自动重发。日志仅有长度及段落数；实际失败的确切回读仍须按现场证据诊断。
+原生粘贴仍只发一次。初始150ms后，如完整回读尚未一致，按既有1秒UI响应参数另开回执观察窗口、每25ms再读原控件。同步AX IPC可能超过观察窗口，未确认时主界面可能短暂等待；不改变识别时长。只有确认后才恢复仍归本次写入占用的旧剪贴板；未知时保留终稿和剪贴板，显示“请核对输入框”，不伪报失败/成功，不自动重发。日志仅记录长度、段落数和核对状态；实际失败的确切回读仍须按现场证据诊断。
 
 ## 137–138 Codex 实际输入与完整初稿交接（2026-11-16）
 

@@ -59,7 +59,7 @@ private actor CaptionDelayProbe {
     overlay.showConfirming()
     #expect(overlay.debugSnapshot.displayedTitle == "确认中")
     overlay.showResult(text: "同一段字幕结尾", outcome: .pasted)
-    #expect(overlay.debugHideTask == nil)
+    #expect(overlay.debugHideTask != nil)
     overlay.debugAcknowledgeCaptionDraw()
     let oldHide = overlay.debugHideTask
     while await delay.seconds.isEmpty { await Task.yield() }
@@ -87,15 +87,32 @@ private actor CaptionDelayProbe {
     overlay.hide()
 }
 
-@Test @MainActor func unconfirmedOutputRemainsTruthfulAndLatePreviewCannotReplaceFinal() {
-    let overlay = OverlayController(presentsPanel: false)
+@Test(arguments: ["unknown", "unchanged", "targetLost", "error", "missingDraw"])
+@MainActor func terminalFeedbackAlwaysClearsWithoutDrawingOrClicking(_ scenario: String) async throws {
+    let overlay = OverlayController(presentsPanel: false, hideDelay: { seconds in
+        #expect(seconds == 2.0)
+    })
     overlay.showRecording(elapsedText: "00:01")
     overlay.updateTranscriptPreview("已显示的句尾")
-    overlay.showOutputUnconfirmed("原输入框可能已收到终稿，请先核对。")
+    overlay.showConfirming()
+    switch scenario {
+    case "unknown":
+        overlay.showOutputUnconfirmed("请核对输入框")
+        #expect(overlay.debugSnapshot.displayedTitle == "请核对输入框")
+        #expect(overlay.debugSnapshot.panelFrame.width == OverlayStylePreset.typeWhisperIndicator.pillWidth)
+        #expect(overlay.debugSnapshot.isCancelControlVisible)
+    case "error": overlay.showError("保存失败")
+    case "missingDraw": overlay.showResult(text: "完成", outcome: .pasted)
+    default:
+        let reason: ClipboardFallbackReason = scenario == "targetLost" ? .originalTargetUnavailable : .pasteNotDelivered
+        overlay.showResult(text: "完整终稿", outcome: .copiedToClipboard(reason: reason))
+        #expect(overlay.debugSnapshot.displayedTitle == "已复制，未粘贴")
+    }
     overlay.updateTranscriptPreview("迟到的旧预览")
-    #expect(overlay.debugSnapshot.displayedTitle == "请核对输入框")
-    #expect(overlay.debugCaptionLines.joined() == "已显示的句尾")
-    #expect(!overlay.debugSnapshot.isRetryControlVisible && overlay.debugHideTask == nil)
-    #expect(overlay.debugSnapshot.isCancelControlVisible)
-    overlay.hide()
+    if scenario != "missingDraw" { #expect(overlay.debugCaptionLines.isEmpty) }
+    #expect(!overlay.debugSnapshot.isRetryControlVisible)
+    let task = try #require(overlay.debugHideTask)
+    await task.value
+    overlay.updateTranscriptPreview("收起后的旧预览")
+    #expect(!overlay.debugSnapshot.isPresented && overlay.debugCaptionLines.isEmpty)
 }

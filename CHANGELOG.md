@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.3 (162)
+
+- Keep the original field hint for paste verification. A disappearing hint no longer blocks paste when the field was confirmed empty and the original focus and caret still match.
+- Clear dictation captions immediately when paste falls back or cannot be confirmed. A short status disappears after two seconds. Check the original field before copying the saved final text from History.
+
 ## 0.7.3 (161)
 
 - Increment the build number for the integrated mainline paste-capability and clipboard-ownership fixes so the next install candidate is higher than the active build 160.

@@ -144,7 +144,7 @@ final class OverlayController: OverlayControlling {
     }
 
     func updateTranscriptPreview(_ text: String) {
-        guard captionsEnabled, !text.isEmpty else { return }
+        guard isPresented, captionsEnabled, !text.isEmpty else { return }
         switch currentState {
         case .recording, .processing, .confirming: break
         default: return
@@ -185,13 +185,19 @@ final class OverlayController: OverlayControlling {
 
         transition(to: .success(successKind))
         present()
-        if captionsEnabled, !text.isEmpty {
+        if case .copiedToClipboard(let reason) = outcome, reason != .userSelected {
+            caption.reset()
+            scheduleHide(afterSeconds: style.errorAutoHideDelay ?? 2.0)
+        } else if captionsEnabled, !text.isEmpty {
             caption.update(text, final: true, hud: panel.frame, visible: currentVisibleFrame())
+            // An occluded caption may never draw. A real draw restarts the reading interval.
+            if hideTask == nil { scheduleHide(afterSeconds: style.errorAutoHideDelay ?? 2.0) }
         } else { scheduleHide(afterSeconds: style.successAutoHideDelay ?? 1.2) }
     }
 
     func showError(_ message: String) {
         stopProcessingAnimation()
+        caption.reset()
         transition(to: .error(message))
         present()
         scheduleHide(afterSeconds: style.errorAutoHideDelay ?? 2.0)
@@ -199,12 +205,15 @@ final class OverlayController: OverlayControlling {
 
     func showOutputUnconfirmed(_ message: String) {
         stopProcessingAnimation()
+        caption.reset()
         transition(to: .unconfirmed(message))
         present()
+        scheduleHide(afterSeconds: style.errorAutoHideDelay ?? 2.0)
     }
 
     func showRetryableError(_ message: String) {
         stopProcessingAnimation()
+        caption.reset()
         transition(to: .retryableError(message))
         present()
     }
@@ -348,8 +357,10 @@ final class OverlayController: OverlayControlling {
     }
 
     private func scheduleHide(afterSeconds: Double) {
+        hideTask?.cancel()
         let generation = presentationGeneration
         hideTask = Task { @MainActor [weak self, hideDelay] in
+            guard !Task.isCancelled else { return }
             do { try await hideDelay(afterSeconds) } catch { return }
             guard let self, !Task.isCancelled,
                   self.presentationGeneration == generation else { return }

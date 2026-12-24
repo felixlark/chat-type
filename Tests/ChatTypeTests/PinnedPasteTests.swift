@@ -560,3 +560,44 @@ func nativePasteUsesCapturedPlaceholderLabelForReceipt(observed: String) throws 
         configuration: InjectionConfig()
     ) == .pasted)
 }
+
+@Test(arguments: [true, false]) @MainActor
+func placeholderLostDuringRecordingStillRequiresExactReceipt(readableSelection: Bool) throws {
+    let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+    let pin = PasteProbe()
+    pin.value = "Ask for follow-up changes"
+    let span = try #require(AXTextInsertionAnchor.span(value: pin.value,
+        selection: readableSelection ? NSRange(location: 0, length: 0) : nil,
+        placeholder: pin.value, numberOfCharacters: 0))
+    let final = "正文🙂\n第二行"
+    var sends = 0
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in
+        sends += 1
+        pin.value = final
+        pin.focus = false // Insertion moves the caret away from its original position.
+    })
+    #expect(try injector.injectPinned(text: final, span: span, target: pin, configuration: InjectionConfig()) == .pasted)
+    #expect(sends == 1)
+    #expect(!PinnedPasteReceipt.matches(observed: "别文🙂\n第二行", span: span, inserted: final, placeholder: span.capturedPlaceholder))
+}
+
+@Test(arguments: [0, 25, -1]) @MainActor
+func disappearingHintOnlyAllowsPasteWithProofOfEmptyField(count: Int) throws {
+    let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+    let pin = PasteProbe()
+    let hint = "Ask for follow-up changes"
+    let span = try #require(AXTextInsertionAnchor.span(value: hint,
+        selection: NSRange(location: 0, length: 0), placeholder: hint,
+        numberOfCharacters: count < 0 ? nil : count))
+    pin.value = ""
+    var sends = 0
+    let injector = makeTestInjector(pasteboard: board, sendPaste: { _ in
+        sends += 1
+        pin.value = "完整终稿"
+    })
+    let result = try injector.injectPinned(text: "完整终稿", span: span, target: pin, configuration: InjectionConfig())
+    #expect(sends == (count == 0 ? 1 : 0))
+    #expect(result == (count == 0 ? .pasted : .copiedToClipboard(reason: .originalTargetUnavailable)))
+    pin.value = "新草稿"
+    #expect(!pin.matchesAnchor(span))
+}

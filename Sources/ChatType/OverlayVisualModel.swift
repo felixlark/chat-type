@@ -94,7 +94,7 @@ struct OverlayStylePreset: Sendable, Equatable {
         switch state {
         case .recording:
             return recordingPillWidth
-        case .error, .retryableError, .unconfirmed:
+        case .error, .retryableError:
             return errorPillWidth
         default:
             return pillWidth
@@ -140,8 +140,8 @@ enum OverlayVisualState: Sendable, Equatable {
             return "确认中"
         case .success(let kind):
             return kind.label
-        case .unconfirmed:
-            return "请核对输入框"
+        case .unconfirmed(let title):
+            return title
         case .error, .retryableError:
             return "Error"
         }
@@ -164,9 +164,9 @@ enum OverlayVisualState: Sendable, Equatable {
 
     var allowsSupplementaryText: Bool {
         switch self {
-        case .error, .retryableError, .unconfirmed:
+        case .error, .retryableError:
             return true
-        case .recording, .processing, .confirming, .success:
+        case .recording, .processing, .confirming, .success, .unconfirmed:
             return false
         }
     }
@@ -199,9 +199,9 @@ enum OverlayVisualState: Sendable, Equatable {
     var supplementaryText: String? {
         let message: String
         switch self {
-        case .error(let value), .retryableError(let value), .unconfirmed(let value):
+        case .error(let value), .retryableError(let value):
             message = value
-        case .recording, .processing, .confirming, .success:
+        case .recording, .processing, .confirming, .success, .unconfirmed:
             return nil
         }
         return Self.collapseErrorMessage(message)

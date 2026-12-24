@@ -65,6 +65,8 @@ private final class FakeCoordinatorOverlay: OverlayControlling {
         onShowProcessing?()
     }
     func showResult(text: String, outcome: InjectionOutcome) {}
+    private(set) var outputNotices: [String] = []
+    func showOutputUnconfirmed(_ message: String) { outputNotices.append(message) }
     func showError(_ message: String) {}
     func showRetryableError(_ message: String) {
         retryableErrors.append(message)
@@ -1296,10 +1298,14 @@ private struct SelectivelyFailingRecovery: RecoveryRecording {
 private final class LiveInputProbe: LiveTextInputControlling {
     var events: [String] = []
     var finalized = false
+    var deliveryError: Error?
     func begin(context: LaunchAppContext?, enabled: Bool) { events.append("begin") }
     func update(_ text: String) { events.append("update") }
     func finish(_ text: String, injector: any TextInjecting, configuration: InjectionConfig) throws -> InjectionOutcome? {
-        events.append("finish"); finalized = true; return .pasted
+        events.append("finish")
+        if let deliveryError { throw deliveryError }
+        finalized = true
+        return .pasted
     }
     func endRecording() { events.append("endRecording") }
     func suspend() { events.append("suspend"); finalized = false }
@@ -1349,4 +1355,34 @@ func historyReplayStartsItsOwnCaptionSessionAndUsesOneCapturedContext(enabled: B
     #expect(overlay.captionSessions.map { $0.1 } == [!enabled, enabled])
     #expect(overlay.captionSessions.last?.0 == context && captures == 1)
     #expect(injector.launchContexts == [context])
+}
+
+@Test(arguments: [true, false]) @MainActor
+func sealedOutputFailureRetainsFinalWithoutResendingOrDuplicatingNotice(unknown: Bool) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let recorder = FakeCoordinatorRecorder()
+    let input = LiveInputProbe()
+    if unknown { input.deliveryError = EditorDeliveryError.outputUnknown }
+    else { input.deliveryError = InjectionError.clipboardChanged }
+    let injector = FakeCoordinatorInjector()
+    let notifier = FakeCoordinatorNotifier()
+    let overlay = FakeCoordinatorOverlay()
+    let store = RecoveryStore(directoryURL: root.appendingPathComponent("Recovery"))
+    let coordinator = AppCoordinator(liveTextInput: input, microphoneAccessRequester: {}, config: AppConfig(),
+        notifier: notifier, injector: injector, overlay: overlay,
+        authManager: FakeChatGPTAuthManager(), latencyRecorder: FakeLatencyRecorder(),
+        historyRecorder: FakeCoordinatorHistoryRecorder(), recoveryRecorder: store,
+        soundFeedback: FakeSoundFeedback(), recorderFactory: { _ in recorder },
+        statusMenuFactory: { _,_,_ in FakeCoordinatorStatusMenu() }, pipelineFactory: { _,_,_ in FakeCoordinatorPipeline() })
+    coordinator.handleHotkeyPress()
+    await waitForCoordinatorState(coordinator, toBecome: .recording)
+    coordinator.handleHotkeyPress()
+    await waitForCoordinatorState(coordinator, toBecome: .idle)
+    let record = try #require(store.loadRecent(limit: 1).first)
+    #expect(record.outcome == "outputUnknown")
+    #expect(record.attempts?.last?.stages.finalText == "final")
+    #expect(input.events.filter { $0 == "finish" }.count == 1)
+    #expect(injector.injectCallCount == 0 && notifier.notifications.isEmpty)
+    #expect(overlay.outputNotices == [unknown ? "请核对输入框" : "终稿已存历史"])
 }

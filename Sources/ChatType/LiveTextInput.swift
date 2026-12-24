@@ -4,11 +4,16 @@ import ApplicationServices
 struct LiveTextSpan: Equatable {
     let original: String
     let selection: NSRange
-    init?(value: String, selection: NSRange) {
+    let capturedPlaceholder: String?
+    let isEmptyPlaceholder: Bool
+    init?(value: String, selection: NSRange, placeholder: String? = nil, numberOfCharacters: Int? = nil) {
         guard selection.location >= 0, selection.length >= 0,
               selection.location <= value.utf16.count,
               selection.length <= value.utf16.count - selection.location else { return nil }
         original = value; self.selection = selection
+        capturedPlaceholder = placeholder
+        isEmptyPlaceholder = numberOfCharacters == 0 && selection == NSRange(location: 0, length: 0)
+            && placeholder.map { !$0.isEmpty && (value == $0 || value == $0 + "\n") } == true
     }
     func replacing(with text: String, current: String) -> String? {
         guard current == original else { return nil }
@@ -42,7 +47,8 @@ enum AXTextInsertionAnchor {
         numberOfCharacters: Int?
     ) -> LiveTextSpan? {
         if let value, let selection {
-            return LiveTextSpan(value: value, selection: selection)
+            // Some editors drop AXPlaceholderValue between recording and paste.
+            return LiveTextSpan(value: value, selection: selection, placeholder: placeholder, numberOfCharacters: numberOfCharacters)
         }
         guard let value else {
             guard numberOfCharacters == 0 else { return nil }
@@ -59,7 +65,7 @@ enum AXTextInsertionAnchor {
         guard let placeholder, !placeholder.isEmpty,
               value == placeholder || value == placeholder + "\n",
               numberOfCharacters == 0 else { return nil }
-        return LiveTextSpan(value: value, selection: NSRange(location: 0, length: 0))
+        return LiveTextSpan(value: value, selection: NSRange(location: 0, length: 0), placeholder: placeholder, numberOfCharacters: numberOfCharacters)
     }
 }
 

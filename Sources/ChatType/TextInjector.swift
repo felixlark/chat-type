@@ -110,6 +110,12 @@ extension PinnedPasteTarget {
     func matchesOriginal(_ original: String) -> Bool {
         value == original
     }
+
+    func matchesAnchor(_ span: LiveTextSpan) -> Bool {
+        // An explicitly empty field may stop exposing its hint before Cmd-V.
+        // A real draft, changed selection or nonempty replacement never qualifies.
+        matchesOriginal(span.original) || (span.isEmptyPlaceholder && matchesOriginal(""))
+    }
 }
 
 enum PasteSelectionGuard {
@@ -201,19 +207,19 @@ final class TextInjector: TextInjecting {
                       configuration: InjectionConfig) throws -> InjectionOutcome {
         guard target.hasPasteFocus(selection: span.selection),
               target.hasCurrentPasteCapabilities(),
-              target.matchesOriginal(span.original) else {
+              target.matchesAnchor(span) else {
             _ = try copyToClipboard(text: text)
             return .copiedToClipboard(reason: .originalTargetUnavailable)
         }
         let snapshot = configuration.preserveClipboard ? PasteboardSnapshot.capture(from: pasteboard) : nil
-        let placeholder = target.placeholderLabel
+        let placeholder = target.placeholderLabel ?? span.capturedPlaceholder
         _ = try copyToClipboard(text: text)
         let ownedChangeCount = pasteboard.changeCount
         // The existing pre-paste settle also applies to the pinned path.
         usleep(60_000)
         guard target.hasPasteFocus(selection: span.selection),
               target.hasCurrentPasteCapabilities(),
-              target.matchesOriginal(span.original) else {
+              target.matchesAnchor(span) else {
             guard pasteboard.changeCount == ownedChangeCount else { throw InjectionError.clipboardChanged }
             return .copiedToClipboard(reason: .originalTargetUnavailable)
         }
@@ -262,7 +268,7 @@ final class TextInjector: TextInjecting {
         let deadline = DispatchTime.now().uptimeNanoseconds + receiptObservationBudgetNanoseconds
         var observed = target.value
         var changed = observed != span.original
-        var focusLost = !target.hasPasteFocus(selection: span.selection)
+        var anchorChanged = !target.hasPasteFocus(selection: span.selection)
 
         while true {
             if PinnedPasteReceipt.matches(
@@ -277,13 +283,13 @@ final class TextInjector: TextInjecting {
             usleep(receiptPollIntervalMicroseconds)
             observed = target.value
             changed = changed || observed != span.original
-            focusLost = focusLost || !target.hasPasteFocus(selection: span.selection)
+            anchorChanged = anchorChanged || !target.hasPasteFocus(selection: span.selection)
         }
 
         let observedLength = observed?.utf16.count ?? -1
         let breaks = observed?.filter { $0 == "\n" }.count ?? -1
-        logger.error("Pinned paste receipt unavailable: originalUTF16=\(span.original.utf16.count, privacy: .public), insertedUTF16=\(text.utf16.count, privacy: .public), observedUTF16=\(observedLength, privacy: .public), observedParagraphBreaks=\(breaks, privacy: .public), changed=\(changed, privacy: .public), focusLost=\(focusLost, privacy: .public)")
-        return changed || focusLost ? .ambiguous : .unchanged
+        logger.error("Pinned paste receipt unavailable: originalUTF16=\(span.original.utf16.count, privacy: .public), insertedUTF16=\(text.utf16.count, privacy: .public), observedUTF16=\(observedLength, privacy: .public), observedParagraphBreaks=\(breaks, privacy: .public), changed=\(changed, privacy: .public), anchorChanged=\(anchorChanged, privacy: .public), placeholderKnown=\(placeholder != nil, privacy: .public), exactInserted=\(observed == text, privacy: .public)")
+        return changed || anchorChanged ? .ambiguous : .unchanged
     }
     private let logger = Logger(
         subsystem: AppIdentity.loggingSubsystem,
