@@ -37,7 +37,7 @@ python3 scripts/compare_installed_audio.py \
 
 The output directory must be new and private. Start the normal installed app
 through LaunchServices; prepare and focus the exact empty TextEdit document
-with official Computer Use before asking for the two physical F5 presses. On
+following the [window and input safeguards](../AGENTS.md#verification) before asking for the two physical F5 presses. On
 this enrolled Mac, F5 maps to internal79; pass another `--key-code` explicitly
 for a different enrolled mapping. The observer only listens to F5/Esc, checks
 the exact document title, and never logs other documents' text or sends keys.

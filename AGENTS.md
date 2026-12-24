@@ -68,7 +68,7 @@
 | Trigger | Command | Expected Result | Failure Recovery |
 | --- | --- | --- | --- |
 | Output pastes into the wrong place | Inspect focused editable target and run the installed app path | Text pastes only when a focused editable target exists; otherwise it stays in clipboard | Keep paste behavior conservative and debug AX/direct insertion path before changing STT cleanup |
-| HUD or hotkey interaction changed | Use official Computer Use on the installed app | `F5` starts/stops, `ESC` cancels, inline close cancels, retry/re-entry works | Fix source, rebuild, reinstall, and rerun the full interaction branch |
+| HUD or hotkey interaction changed | Follow [Verification](#verification) on the installed app | `F5` starts/stops, `ESC` cancels, inline close cancels, retry/re-entry works | Fix source, rebuild, reinstall, and rerun the full interaction branch |
 | Permission flow regresses | Clean TCC state and installed app launch | Accessibility/Microphone prompts appear in the expected order | Add or update automated ordering tests, then repeat installed-app proof |
 
 ## Incident Response Gates
@@ -90,12 +90,14 @@
 
 ## Verification
 
-- 自有产品窗口的打开、恢复和定位属于开发交付责任。设置窗口未枚举、最小化或不在当前 Space 时，先核安装路径、PID 和窗口身份，再通过应用自己的菜单入口恢复并读回；不能仅因首次窗口查询失败就要求用户代开。官方 OCU 缺少菜单栏或控件焦点能力时，Agent Desktop 只补该准确缺口，随后回到 OCU，保持后台定向操作、单 writer 和现有草稿；确需本人认证或确实无法安全完成的动作才请求介入。
+- 优先使用平台官方专用接口。需要操作 Mac 界面时优先使用 Skydive（`@oai/sky`）。OCU 仅用于 ChatGPT App 等已确认 Skydive 受限且操作已获授权的环境。超时、连接失败或多窗口不能作为切换理由。
+- 先核对安装路径、任务归属、PID、`window_id` 和显示器 UUID。测试窗口使用内屏（`CGDisplayIsBuiltin=1`）。同一现场只有一名写入者，保留用户草稿，未经授权不接管人工窗口。无法安全定位时停止该动作。
+- 优先后台定向操作，通过同一入口读回。成功即止。结果未知先查账，禁止盲目重放。只有确认后台失败且未生效，才在原授权内对同一目标、同一动作前台重试一次并读回，无需因转前台重复请示。
+- 设置窗口未枚举、最小化或不在当前 Space 时，由验收者通过已核实的 ChatType 进程自己的菜单恢复，并重新核对窗口身份。首次查询失败不能要求用户代开。确需本人认证或无法安全完成时才请求介入。
 - 本次 ChatType 表单已复现：AXSetValue 可改变文本框显示但不触发 SwiftUI 绑定。输入验收必须核焦点、实际编辑事件和按钮启用状态；Add Term 后核列表计数/搜索，应用后核持久配置，录音后核该次词库快照。工具 `ok`、输入框文字或“已应用”提示不能单独证明词条生效。未知动作先读回，不盲目重复添加。
 
 - Verification ladder: unit tests, integration tests, then real installed-app user-flow testing. The first two are prechecks only.
-- For native GUI work, use official Computer Use whenever clicks, hotkeys, focus, timing, modal state, permissions, or multi-step interaction are touched.
-- ChatType Computer Use acceptance should cover: focus a real editable target, start with `F5`, stop with `F5`, cancel with `ESC`, cancel with inline close, retry after cancel/error, and observe paste-versus-clipboard result.
+- For installed-app interaction checks, focus an authorized, editable test target, start with `F5`, stop with `F5`, cancel with `ESC`, cancel with inline close, retry after cancel/error, and observe paste-versus-clipboard result.
 - For closeouts, report the installed-app user flow exercised, the live verification path, the exact outcome observed, and the live ChatType state left for review.
 - After build, install, scripted visual acceptance, or interaction acceptance, relaunch `/Applications/ChatType.app` as the normal installed app and leave it running. General ship closeouts should leave the menu bar app running; Settings or Terminologies work should leave that window visible when practical.
 - Report `implemented`, `checked`, `packaged`, `installed`, `live accepted`, and `left running` as separate gates. A permission prompt, browser callback, upstream challenge, or unverified fallback makes the result partial, not complete.

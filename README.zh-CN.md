@@ -54,7 +54,7 @@ open -g /Applications/ChatType.app
 ./script/build_and_run.sh
 ```
 
-默认 `./scripts/check.sh` 还会打包并检查一份候选，CI 使用相同的源码检查阶段。正式 Computer Use 的安装版交互、单元／集成检查、演示截图分别举证。交付后保留正常安装版运行。
+默认 `./scripts/check.sh` 还会打包并检查一份候选，CI 使用相同的源码检查阶段。[安装版交互验收](AGENTS.md#verification)、单元／集成检查、演示截图分别举证。交付后保留正常安装版运行。
 
 - [架构](docs/architecture.md)：运行链、服务、持久化与设置状态归属。
 - [运维](docs/operations.md)：诊断、服务边界与安装版验收。

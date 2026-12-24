@@ -29,7 +29,7 @@ Minimum verification for product changes:
 - packaged app launch through `./script/build_and_run.sh`
 - release packaging through `./scripts/package_app.sh` when versioning, packaging, or install docs change
 
-For UI changes, verify the actual window or HUD behavior in the running app. For HUD or visual-state changes, run `./scripts/visual_acceptance.sh --install` and keep the generated `dist/visual-acceptance/<run-id>` path in the closeout. The script is the visual smoke gate; interactive changes still need the installed-app Computer Use pass described in `AGENTS.md`.
+For UI changes, verify the actual window or HUD behavior in the running app. For HUD or visual-state changes, run `./scripts/visual_acceptance.sh --install` and keep the generated `dist/visual-acceptance/<run-id>` path in the closeout. The script is the visual smoke gate; interactive changes still need the [installed-app interaction checks](AGENTS.md#verification).
 
 ## Public Launch Expectations
 

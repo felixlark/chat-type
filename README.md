@@ -54,7 +54,7 @@ Configuration and private history live under `~/Library/Application Support/Chat
 ./script/build_and_run.sh
 ```
 
-The default `./scripts/check.sh` additionally packages and checks one candidate. CI uses the same source-check phase. Installed interaction through official Computer Use is separate from unit/integration checks and demo screenshots. Leave the normal installed app running after delivery.
+The default `./scripts/check.sh` additionally packages and checks one candidate. CI uses the same source-check phase. [Installed-app interaction testing](AGENTS.md#verification) is separate from unit/integration checks and demo screenshots. Leave the normal installed app running after delivery.
 
 - [Architecture](docs/architecture.md): runtime, services, persistence and settings ownership.
 - [Operations](docs/operations.md): diagnosis, provider boundaries and installed acceptance.
