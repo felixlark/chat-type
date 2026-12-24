@@ -1089,7 +1089,7 @@ final class AppCoordinator {
     }
 
     private func runOverlayDemo() {
-        placeOverlayDemoOnRightScreen()
+        guard prepareOverlayAcceptanceScreen() else { return }
         let demoLevels: [CGFloat] = [0.14, 0.28, 0.46, 0.72, 0.54, 0.32, 0.18, 0.64]
 
         state = .processing
@@ -1129,7 +1129,7 @@ final class AppCoordinator {
     }
 
     private func runOverlayDemoState(_ demoState: OverlayDemoState) {
-        placeOverlayDemoOnRightScreen()
+        guard prepareOverlayAcceptanceScreen() else { return }
         state = .processing
         statusMenu?.update(state: .demo, detail: "Overlay demo")
 
@@ -1160,10 +1160,15 @@ final class AppCoordinator {
         }
     }
 
-    private func placeOverlayDemoOnRightScreen() {
-        guard let screen = NSScreen.screens.max(by: { $0.frame.maxX < $1.frame.maxX }),
-              let controller = overlay as? OverlayController else { return }
+    private func prepareOverlayAcceptanceScreen() -> Bool {
+        guard let screen = NSScreen.screens.first(where: { PreferencesWindowPlacement.isBuiltIn($0) }),
+              let controller = overlay as? OverlayController else {
+            logger.error("Overlay verification requires the built-in display")
+            NSApplication.shared.terminate(nil)
+            return false
+        }
         controller.debugSetGeometry(visible: screen.visibleFrame)
+        return true
     }
 
     private func startRecordingLevelUpdates() {
