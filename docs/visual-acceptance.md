@@ -26,7 +26,7 @@ Default output is under the user's Library logs, outside the repository:
 
 ## Native interaction
 
-Use official Computer Use on the installed app with accurate PID/window_id, background actions and readback; preserve human focus and windows. Agent-owned windows belong on the rightmost physical screen. Physical F5 and continuous speech/focus switching require the prepared user test when the supported background route cannot reproduce them. Do not substitute a demo, generated subtitle or injected unit-test callback for real microphone/output acceptance.
+Follow the [installed-app verification rules](../AGENTS.md#verification). Identify the test window on the built-in display and verify each action by reading back its effect. Physical F5 and continuous speech/focus switching require the prepared user test when the authorized interaction methods cannot reproduce them. Do not substitute a demo, generated subtitle or injected unit-test callback for real microphone/output acceptance.
 
 Check only changed journey branches and reuse still-valid evidence: actual F5/F5 audio, live captions, exactly one confirmed output into the captured target, ESC/close cancellation and re-entry, original-route Retry/error preservation, the clipboard outcome and affected Settings navigation/save. Record any missing branch precisely and continue until it is observed.
 

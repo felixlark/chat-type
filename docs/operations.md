@@ -224,7 +224,7 @@ History对cancelled/interrupted、已有partial标记及PCM中断检测统一请
 | 层级 | 关键问题 | 最低证据 |
 | --- | --- | --- |
 | 安装 | 当前运行的是否为已安装版本 | 进程路径、bundle id、签名 |
-| 生命周期 | 是否存活、菜单栏/Dock/窗口是否符合设计 | PID、LSUIElement、Computer Use |
+| 生命周期 | 是否存活、菜单栏/Dock/窗口是否符合设计 | PID、LSUIElement、[安装版窗口读回](../AGENTS.md#verification) |
 | 登录 | ChatType 自己是否持有可用会话 | Settings 状态、Keychain 条目元数据 |
 | 浏览器回调 | 网页是否失败但应用已完成登录 | 回调页状态与应用状态分别记录 |
 | 转写传输 | 返回是 JSON 鉴权错误还是 HTML challenge | 单次请求的 status、content-type、server、body 类型 |

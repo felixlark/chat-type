@@ -23,7 +23,7 @@ Alternatively, `./scripts/check.sh` combines source checks with one package/chec
 
 ## Installed acceptance
 
-Run the smallest affected journey through official Computer Use at `/Applications/ChatType.app`, using background access where supported and preserving human windows and drafts. Never validate live permissions from `dist` or a raw executable. macOS GUI tests may not drive product windows.
+Run the smallest affected journey at `/Applications/ChatType.app` following the [window and input safeguards](../AGENTS.md#verification). Never validate live permissions from `dist` or a raw executable. macOS GUI tests may not drive product windows.
 
 Check candidate version, signing identity and enrolled local F5 policy; follow the applicable matrix in operations. Record checks, packaged, installed, live accepted and left running independently. Optional overlay demo captures are supporting visual evidence, not proof of microphone, Retry, login or paste behavior. Restore the normal installed runtime even after an acceptance failure; leave Settings visible when that journey can be safely exercised.
 
