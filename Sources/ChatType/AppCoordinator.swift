@@ -880,11 +880,28 @@ final class AppCoordinator {
                         return .success(imported)
                     } catch { return .failure(error) }
                 },
-                onLoadHistoryIndex: { [recoveryReader] in
-                    try recoveryReader.loadHistoryIndex()
+                onLoadHistoryPage: { [recoveryReader] limit, cursor, filter, query in
+                    try recoveryReader.loadHistoryPage(
+                        limit: limit,
+                        after: cursor,
+                        filter: filter,
+                        query: query
+                    )
                 },
                 onLoadHistoryRecord: { [recoveryReader] id in
                     try recoveryReader.loadRecord(id: id)
+                },
+                onPrepareHistoryIndex: { [recoveryReader] in
+                    try recoveryReader.prepareHistoryIndex()
+                },
+                onHistoryIndexStatus: { [recoveryReader] in
+                    try recoveryReader.historyIndexStatus()
+                },
+                onPrepareHistoryIndexBatch: { [recoveryReader] limit, isCancelled in
+                    try recoveryReader.prepareHistoryIndex(limit: limit, isCancelled: isCancelled)
+                },
+                onPrepareHistoryIndexURLs: { [recoveryReader] urls, isCancelled in
+                    try recoveryReader.prepareHistoryIndexBatch(urls: urls, isCancelled: isCancelled)
                 },
                 recoveryDirectoryURL: recoveryRecorder.directoryURL,
                 onRetryRecoveryRecord: { [weak self] record, attemptID in

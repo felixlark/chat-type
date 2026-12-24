@@ -2,7 +2,7 @@ import AppKit
 import AVFoundation
 import SwiftUI
 
-enum HistoryFilter: String, CaseIterable, Identifiable {
+enum HistoryFilter: String, CaseIterable, Identifiable, Sendable {
     case all
     case output
     case anomaly
@@ -18,13 +18,17 @@ enum HistoryFilter: String, CaseIterable, Identifiable {
     }
 
     func includes(_ summary: RecoveryHistorySummary) -> Bool {
+        includes(outcome: summary.outcome)
+    }
+
+    func includes(outcome: String) -> Bool {
         switch self {
         case .all:
             return true
         case .output:
-            return ["pasted", "clipboard"].contains(summary.outcome)
+            return ["pasted", "clipboard"].contains(outcome)
         case .anomaly:
-            return ["error", "readyToInject", "outputUnknown", "interrupted", "cancelled"].contains(summary.outcome)
+            return ["error", "readyToInject", "outputUnknown", "interrupted", "cancelled"].contains(outcome)
         }
     }
 }
@@ -35,37 +39,92 @@ struct HistoryDayGroup: Identifiable {
     let records: [RecoveryHistorySummary]
 }
 
+private final class ManagedNonisolatedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = false
+
+    func set(_ newValue: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        stored = newValue
+    }
+
+    var value: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return stored
+    }
+
+    var current: Bool { value }
+}
+
 @MainActor
 final class HistoryWorkspaceModel: ObservableObject {
     @Published private(set) var index = RecoveryHistoryIndex(records: [], unreadableCount: 0)
     @Published var selectedRecordID: UUID?
     @Published var selectedAttemptID: UUID?
-    @Published var query = ""
-    @Published var filter: HistoryFilter = .all
+    @Published private(set) var query = ""
+    @Published private(set) var filter: HistoryFilter = .all
     @Published private(set) var selectedRecord: RecoveryRecord?
     @Published private(set) var isLoadingIndex = false
     @Published private(set) var isLoadingRecord = false
+    @Published private(set) var isLoadingOlder = false
+    @Published private(set) var totalCount = 0
+    @Published private(set) var hasMore = false
     @Published private(set) var indexError: String?
+    @Published private(set) var loadOlderError: String?
     @Published private(set) var recordError: String?
+    @Published private(set) var indexPreparation: RecoveryHistoryIndexPreparation?
+    @Published private(set) var isPreparingIndex = false
+
+    nonisolated static let pageSize = 10
 
     private let recoveryDirectoryURL: URL
-    private let onLoadIndex: @Sendable () throws -> RecoveryHistoryIndex
-    private let onLoadRecord: @Sendable (UUID) throws -> RecoveryRecord?
+    private let onLoadPage: @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) async throws -> RecoveryHistoryIndexPage
+    private let onPrepareIndex: @Sendable () async throws -> Void
+    private let onHistoryIndexStatus: @Sendable () async throws -> RecoveryHistoryIndexStatus
+    private let onPrepareIndexBatch: @Sendable (Int, @escaping @Sendable () -> Bool) async throws -> RecoveryHistoryIndexPreparation
+    private let onPrepareIndexURLs: @Sendable ([URL], @escaping @Sendable () -> Bool) async throws -> RecoveryHistoryIndexPreparation
+    private let onLoadRecord: @Sendable (UUID) async throws -> RecoveryRecord?
+    private var indexPreparationWorker: Task<Result<RecoveryHistoryIndexPreparation?, Error>, Never>?
+    private var indexWorker: Task<Result<RecoveryHistoryIndexPage, Error>, Never>?
+    private var indexPreparationGeneration = UUID()
+    private let indexPreparationCancelled = ManagedNonisolatedFlag()
     private var indexTask: Task<Void, Never>?
+    private var olderTask: Task<Void, Never>?
+    private var olderWorker: Task<Result<RecoveryHistoryIndexPage, Error>, Never>?
     private var recordTask: Task<Void, Never>?
+    private var criteriaTask: Task<Void, Never>?
+    private var criteriaGeneration = UUID()
     private var indexGeneration = UUID()
     private var recordGeneration = UUID()
+    private var countGeneration = UUID()
+    private var totalCountRevision = 0
     private var pendingRecordUpdates: [UUID: RecoveryHistorySummary] = [:]
+    private var knownRecordIDs = Set<UUID>()
+    private var countRefreshTask: Task<Void, Never>?
+    private var authoritativeTotalCount = 0
+    private var nextCursor: RecoveryHistoryPageCursor?
     private var hasActivated = false
 
     init(
         recoveryDirectoryURL: URL,
-        onLoadIndex: @escaping @Sendable () throws -> RecoveryHistoryIndex,
-        onLoadRecord: @escaping @Sendable (UUID) throws -> RecoveryRecord?
+        onLoadPage: @escaping @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) async throws -> RecoveryHistoryIndexPage,
+        onLoadRecord: @escaping @Sendable (UUID) async throws -> RecoveryRecord?,
+        onPrepareIndex: @escaping @Sendable () async throws -> Void = {},
+        onHistoryIndexStatus: @escaping @Sendable () async throws -> RecoveryHistoryIndexStatus = { .complete },
+        onPrepareIndexBatch: @escaping @Sendable (Int, @escaping @Sendable () -> Bool) async throws -> RecoveryHistoryIndexPreparation = { _, _ in
+            RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
+        },
+        onPrepareIndexURLs: @escaping @Sendable ([URL], @escaping @Sendable () -> Bool) async throws -> RecoveryHistoryIndexPreparation = { _, _ in
+            RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
+        }
     ) {
         self.recoveryDirectoryURL = recoveryDirectoryURL
-        self.onLoadIndex = onLoadIndex
+        self.onLoadPage = onLoadPage
         self.onLoadRecord = onLoadRecord
+        self.onPrepareIndex = onPrepareIndex
+        self.onHistoryIndexStatus = onHistoryIndexStatus
+        self.onPrepareIndexBatch = onPrepareIndexBatch
+        self.onPrepareIndexURLs = onPrepareIndexURLs
     }
 
     var filteredRecords: [RecoveryHistorySummary] {
@@ -104,46 +163,358 @@ final class HistoryWorkspaceModel: ObservableObject {
     func activate() {
         guard !hasActivated else { return }
         hasActivated = true
-        refreshIndex()
+        startIndexPreparationIfNeeded()
+    }
+
+    private func startIndexPreparationIfNeeded() {
+        let generation = UUID()
+        indexPreparationGeneration = generation
+        indexPreparationCancelled.set(false)
+        isPreparingIndex = true
+        criteriaTask?.cancel()
+        indexTask?.cancel()
+        indexPreparationWorker?.cancel()
+        indexPreparationWorker = nil
+        indexWorker?.cancel()
+        indexWorker = nil
+        olderTask?.cancel()
+        olderWorker?.cancel()
+        isLoadingIndex = true
+        isLoadingOlder = false
+        indexError = nil
+        loadOlderError = nil
+        nextCursor = nil
+        hasMore = false
+        let statusLoader = onHistoryIndexStatus
+        let urlBatchPreparer = onPrepareIndexURLs
+        let worker = Task.detached(priority: .utility) { () async -> Result<RecoveryHistoryIndexPreparation?, Error> in
+            do {
+                let status = try await statusLoader()
+                if status.isComplete {
+                    await MainActor.run {
+                        guard self.indexPreparationGeneration == generation else { return }
+                        self.isPreparingIndex = false
+                    }
+                    return .success(nil)
+                }
+                let initialStatus = status
+                let root = self.recoveryDirectoryURL.appendingPathComponent("Records", isDirectory: true)
+                let allURLs = (try? FileManager.default.contentsOfDirectory(
+                    at: root,
+                    includingPropertiesForKeys: [.contentModificationDateKey],
+                    options: [.skipsHiddenFiles]
+                ))?.filter { $0.pathExtension.lowercased() == "json" }
+                    .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
+                var lastPreparation: RecoveryHistoryIndexPreparation?
+                var trustedIDs = initialStatus.trustedIDs
+                var processedIDs = Set<UUID>()
+                while !Task.isCancelled {
+                    let pending = allURLs.filter { url in
+                        guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return false }
+                        return !trustedIDs.contains(id) && !processedIDs.contains(id)
+                    }
+                    var slice = Array(pending.prefix(Self.pageSize))
+                    if slice.isEmpty {
+                        let currentURLs = (try? FileManager.default.contentsOfDirectory(
+                            at: root,
+                            includingPropertiesForKeys: [.contentModificationDateKey],
+                            options: [.skipsHiddenFiles]
+                        ))?.filter { $0.pathExtension.lowercased() == "json" }
+                            .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
+                        let added = currentURLs.filter { url in
+                            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return false }
+                            return !trustedIDs.contains(id) && !processedIDs.contains(id)
+                        }
+                        slice = Array(added.prefix(Self.pageSize))
+                    }
+                    if slice.isEmpty {
+                        let legacyPreparation = try await urlBatchPreparer([]) {
+                            Task.isCancelled || self.indexPreparationCancelled.current
+                        }
+                        lastPreparation = RecoveryHistoryIndexPreparation(
+                            journalFilesRead: legacyPreparation.journalFilesRead,
+                            hadIndexBefore: legacyPreparation.hadIndexBefore,
+                            usedIndex: legacyPreparation.usedIndex,
+                            trustedIDs: legacyPreparation.trustedIDs,
+                            candidateIDs: legacyPreparation.candidateIDs,
+                            isComplete: false,
+                            indexMilliseconds: legacyPreparation.indexMilliseconds
+                        )
+                        await MainActor.run {
+                            guard self.indexPreparationGeneration == generation else { return }
+                            if Task.isCancelled || self.indexPreparationCancelled.current { return }
+                            self.indexPreparation = lastPreparation
+                        }
+                        trustedIDs.formUnion(legacyPreparation.trustedIDs)
+                        break
+                    }
+                    processedIDs.formUnion(slice.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
+                    let batch: RecoveryHistoryIndexPreparation
+                    batch = try await urlBatchPreparer(slice) {
+                        Task.isCancelled || self.indexPreparationCancelled.current
+                    }
+                    let persisted = RecoveryHistoryIndexPreparation(
+                        journalFilesRead: batch.journalFilesRead,
+                        hadIndexBefore: batch.hadIndexBefore,
+                        usedIndex: batch.usedIndex,
+                        trustedIDs: batch.trustedIDs,
+                        candidateIDs: batch.candidateIDs,
+                        isComplete: batch.isComplete
+                    )
+                    let combined = RecoveryHistoryIndexPreparation(
+                        journalFilesRead: batch.journalFilesRead,
+                        hadIndexBefore: batch.hadIndexBefore,
+                        usedIndex: batch.usedIndex,
+                        trustedIDs: persisted.trustedIDs,
+                        candidateIDs: persisted.candidateIDs,
+                        isComplete: false,
+                        indexMilliseconds: batch.indexMilliseconds,
+                        preparedCandidateIDs: Set(slice.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
+                    )
+                    lastPreparation = combined
+                    await MainActor.run {
+                        guard self.indexPreparationGeneration == generation else { return }
+                        if Task.isCancelled || self.indexPreparationCancelled.current { return }
+                        self.indexPreparation = combined
+                        self.isLoadingIndex = true
+                        self.indexError = nil
+                    }
+                    let newlyTrusted = persisted.trustedIDs.subtracting(trustedIDs)
+                    let progressed = !newlyTrusted.isEmpty
+                    if !progressed {
+                        return .success(combined)
+                    }
+                    trustedIDs.formUnion(persisted.trustedIDs)
+                }
+                let finalStatus = try await statusLoader()
+                if finalStatus.isComplete { return .success(nil) }
+                let statusAfterPreparation = try await statusLoader()
+                if statusAfterPreparation.isComplete { return .success(nil) }
+                return .success(lastPreparation ?? RecoveryHistoryIndexPreparation(
+                    journalFilesRead: 0,
+                    hadIndexBefore: true,
+                    usedIndex: false,
+                    trustedIDs: statusAfterPreparation.trustedIDs,
+                    candidateIDs: statusAfterPreparation.candidateIDs,
+                    isComplete: false
+                ))
+            } catch {
+                return .failure(error)
+            }
+        }
+        indexPreparationWorker = worker
+        indexTask = Task { [weak self] in
+            let result = await worker.value
+            guard let self else { return }
+            guard self.indexPreparationGeneration == generation else { return }
+            switch result {
+            case .success(let incomplete):
+                self.isPreparingIndex = false
+                if incomplete != nil {
+                    self.indexPreparation = incomplete
+                    self.isLoadingIndex = false
+                    self.indexError = nil
+                } else {
+                    self.indexPreparation = nil
+                    if !Task.isCancelled {
+                        self.indexError = nil
+                        self.finishIndexPreparationIfNeeded()
+                    }
+                }
+            case .failure(let error):
+                self.isPreparingIndex = false
+                self.indexPreparation = RecoveryHistoryIndexPreparation(
+                    journalFilesRead: 0,
+                    hadIndexBefore: true,
+                    usedIndex: false,
+                    candidateIDs: [],
+                    isComplete: false
+                )
+                if !Task.isCancelled {
+                    self.isLoadingIndex = false
+                    self.indexError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func finishIndexPreparationIfNeeded() {
+        guard indexPreparation?.isComplete != false else { return }
+        indexPreparation = nil
+        knownRecordIDs.removeAll()
+        pendingRecordUpdates.removeAll()
+        schedulePageLoad(delay: 0)
+    }
+
+    func continueIndexPreparation() {
+        guard !isLoadingIndex else { return }
+        startIndexPreparationIfNeeded()
+    }
+
+    func setFilter(_ value: HistoryFilter) {
+        guard filter != value else { return }
+        criteriaTask?.cancel()
+        filter = value
+        scheduleCriteriaLoad(delay: 0)
+    }
+
+    func setQuery(_ value: String) {
+        guard query != value else { return }
+        query = value
+        criteriaTask?.cancel()
+        scheduleCriteriaLoad(delay: 180)
+    }
+
+    private func scheduleCriteriaLoad(delay milliseconds: Int) {
+        criteriaGeneration = UUID()
+        let generation = criteriaGeneration
+        prepareForNewIndexLoad()
+        criteriaTask = Task { [weak self] in
+            if milliseconds > 0 { try? await Task.sleep(for: .milliseconds(milliseconds)) }
+            guard !Task.isCancelled, let self, self.criteriaGeneration == generation else { return }
+            if self.indexPreparation != nil {
+                self.indexPreparation = nil
+                self.schedulePageLoad(delay: 0)
+                return
+            }
+            self.schedulePageLoad(delay: 0)
+        }
+    }
+
+    private func schedulePageLoad(delay milliseconds: Int) {
+        indexGeneration = UUID()
+        let generation = indexGeneration
+        indexTask?.cancel()
+        indexWorker?.cancel()
+        indexTask = Task { [weak self] in
+            if milliseconds > 0 { try? await Task.sleep(for: .milliseconds(milliseconds)) }
+            guard !Task.isCancelled, let self, self.indexGeneration == generation else { return }
+            self.loadIndex(generation: generation)
+        }
+    }
+
+    private func loadIndex(generation: UUID) {
+        let loader = onLoadPage
+        let prepare = onPrepareIndex
+        let filter = filter
+        let query = query
+        let countRevision = totalCountRevision
+        indexTask?.cancel()
+        indexWorker?.cancel()
+        indexPreparationWorker?.cancel()
+        indexPreparationGeneration = UUID()
+        indexPreparationCancelled.set(true)
+        isPreparingIndex = false
+        indexPreparationWorker = nil
+        indexPreparation = nil
+        olderTask?.cancel()
+        olderWorker?.cancel()
+        olderWorker = nil
+        olderTask = nil
+        let worker = Task.detached(priority: .utility) { () async -> Result<RecoveryHistoryIndexPage, Error> in
+            do {
+                try await prepare()
+                guard !Task.isCancelled else { throw CancellationError() }
+                return .success(try await loader(Self.pageSize, nil, filter, query))
+            } catch {
+                return .failure(error)
+            }
+        }
+        indexWorker = worker
+        indexTask = Task { [weak self] in
+            let result = await worker.value
+            guard let self, self.indexGeneration == generation else { return }
+            self.applyIndexResult(result, countRevision: countRevision)
+        }
+    }
+
+    private func prepareForNewIndexLoad() {
+        indexGeneration = UUID()
+        knownRecordIDs.removeAll()
+        pendingRecordUpdates.removeAll()
+        isLoadingIndex = true
+        isLoadingOlder = false
+        indexError = nil
+        loadOlderError = nil
+        nextCursor = nil
+        hasMore = false
+    }
+
+    private func applyIndexResult(
+        _ result: Result<RecoveryHistoryIndexPage, Error>,
+        countRevision: Int
+    ) {
+        isLoadingIndex = false
+        switch result {
+        case .success(let loaded):
+            let records = mergedRecords(from: loaded.records)
+            pendingRecordUpdates.removeAll()
+            index = RecoveryHistoryIndex(records: records, unreadableCount: loaded.unreadableCount)
+            applyTotalCount(loaded.totalCount, revision: countRevision)
+            nextCursor = loaded.nextCursor
+            hasMore = loaded.hasMore
+            indexError = nil
+            if records.isEmpty {
+                recordTask?.cancel()
+                recordGeneration = UUID()
+                isLoadingRecord = false
+                selectedRecord = nil
+                selectedAttemptID = nil
+                selectedRecordID = nil
+                recordError = nil
+            }
+            reconcileSelection()
+        case .failure(let error):
+            indexError = error.localizedDescription
+        }
     }
 
     func refreshIndex() {
-        indexGeneration = UUID()
+        criteriaTask?.cancel()
+        criteriaGeneration = UUID()
+        indexPreparationGeneration = UUID()
+        indexPreparationWorker?.cancel()
+        indexPreparationWorker = nil
+        indexPreparation = nil
+        prepareForNewIndexLoad()
+        loadIndex(generation: indexGeneration)
+    }
+
+    func loadOlder() {
+        guard let nextCursor, !isLoadingIndex, !isLoadingOlder else { return }
         let generation = indexGeneration
-        isLoadingIndex = true
-        indexError = nil
-        let loader = onLoadIndex
-        indexTask?.cancel()
-        indexTask = Task { [weak self] in
-            let result = await Task.detached(priority: .utility) {
-                Result { try loader() }
-            }.value
+        isLoadingOlder = true
+        loadOlderError = nil
+        let loader = onLoadPage
+        let filter = filter
+        let query = query
+        let countRevision = totalCountRevision
+        olderTask?.cancel()
+        olderWorker?.cancel()
+        olderTask = Task { [weak self] in
+            let worker = Task.detached(priority: .utility) { () async -> Result<RecoveryHistoryIndexPage, Error> in
+                do {
+                    guard !Task.isCancelled else { throw CancellationError() }
+                    return .success(try await loader(Self.pageSize, nextCursor, filter, query))
+                } catch {
+                    return .failure(error)
+                }
+            }
+            self?.olderWorker = worker
+            let result = await worker.value
             guard let self, self.indexGeneration == generation else { return }
-            self.isLoadingIndex = false
+            self.isLoadingOlder = false
             switch result {
             case .success(let loaded):
-                var records = loaded.records
-                for (id, summary) in self.pendingRecordUpdates {
-                    records.removeAll { $0.id == id }
-                    records.append(summary)
-                }
-                records.sort { $0.timestamp > $1.timestamp }
-                self.pendingRecordUpdates.removeAll()
+                let appended = loaded.records.filter { !self.knownRecordIDs.contains($0.id) }
+                self.knownRecordIDs.formUnion(appended.map(\.id))
+                let records = (self.index.records + appended).sorted { $0.timestamp > $1.timestamp }
                 self.index = RecoveryHistoryIndex(records: records, unreadableCount: loaded.unreadableCount)
-                self.indexError = nil
-                let selectedStillExists = records.contains { $0.id == self.selectedRecordID }
-                if !selectedStillExists {
-                    self.selectedRecord = nil
-                    self.selectedAttemptID = nil
-                    self.selectedRecordID = records.first?.id
-                    if let id = self.selectedRecordID {
-                        self.loadRecord(id: id)
-                    }
-                } else {
-                    self.reconcileSelection()
-                }
+                self.applyTotalCount(loaded.totalCount, revision: countRevision)
+                self.nextCursor = loaded.nextCursor
+                self.hasMore = loaded.hasMore
             case .failure(let error):
-                self.indexError = error.localizedDescription
+                self.loadOlderError = error.localizedDescription
             }
         }
     }
@@ -187,8 +558,12 @@ final class HistoryWorkspaceModel: ObservableObject {
         let loader = onLoadRecord
         recordTask?.cancel()
         recordTask = Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) {
-                Result { try loader(id) }
+            let result = await Task.detached(priority: .userInitiated) { () async -> Result<RecoveryRecord?, Error> in
+                do {
+                    return .success(try await loader(id))
+                } catch {
+                    return .failure(error)
+                }
             }.value
             guard let self, self.recordGeneration == generation, self.selectedRecordID == id else { return }
             self.isLoadingRecord = false
@@ -212,30 +587,114 @@ final class HistoryWorkspaceModel: ObservableObject {
         guard directory == recoveryDirectoryURL.path else { return }
         let summary = RecoveryHistorySummary(record: record, recoveryDirectoryURL: recoveryDirectoryURL)
         pendingRecordUpdates[record.id] = summary
-        var records = index.records.filter { $0.id != record.id }
-        records.append(summary)
-        records.sort { $0.timestamp > $1.timestamp }
-        index = RecoveryHistoryIndex(records: records, unreadableCount: index.unreadableCount)
+        let isKnownRecord = !knownRecordIDs.insert(record.id).inserted
+        let wasLoaded = index.records.contains { $0.id == record.id }
+        let matches = matches(summary)
+        if wasLoaded {
+            var records = index.records.filter { $0.id != record.id }
+            if matches {
+                records.append(summary)
+            }
+            records.sort { $0.timestamp > $1.timestamp }
+            index = RecoveryHistoryIndex(records: records, unreadableCount: index.unreadableCount)
+        } else if matches {
+            var records = index.records
+            records.append(summary)
+            records.sort { $0.timestamp > $1.timestamp }
+            index = RecoveryHistoryIndex(records: records, unreadableCount: index.unreadableCount)
+        }
         if selectedRecordID == record.id {
             let knownAttemptIDs = Set(selectedRecord?.attempts?.map(\.id) ?? [])
             if let newestAttemptID = record.attempts?.last(where: { !knownAttemptIDs.contains($0.id) })?.id {
                 selectedAttemptID = newestAttemptID
             }
-            loadRecord(id: record.id)
+            if matches {
+                loadRecord(id: record.id)
+            } else {
+                reconcileSelection()
+            }
         } else if selectedRecordID == nil {
-            selectRecord(record.id)
+            reconcileSelection()
+        }
+        if !isKnownRecord && hasActivated && !isPreparingIndex && indexPreparation == nil {
+            refreshTotalCount()
+        }
+    }
+
+    private func mergedRecords(from loaded: [RecoveryHistorySummary]) -> [RecoveryHistorySummary] {
+        var byID = Dictionary(uniqueKeysWithValues: loaded.map { ($0.id, $0) })
+        for (id, summary) in pendingRecordUpdates {
+            if matches(summary) {
+                byID[id] = summary
+            } else {
+                byID.removeValue(forKey: id)
+            }
+        }
+        knownRecordIDs.formUnion(byID.keys)
+        return byID.values.sorted { $0.timestamp > $1.timestamp }
+    }
+
+    private func applyTotalCount(_ count: Int, revision: Int) {
+        guard revision >= totalCountRevision else { return }
+        authoritativeTotalCount = count
+        totalCount = count
+        totalCountRevision = revision
+    }
+
+    private func refreshTotalCount() {
+        countGeneration = UUID()
+        let generation = countGeneration
+        totalCountRevision += 1
+        let revision = totalCountRevision
+        let loader = onLoadPage
+        countRefreshTask?.cancel()
+        countRefreshTask = Task { [weak self] in
+            let result = await Task.detached(priority: .utility) { () async -> Result<RecoveryHistoryIndexPage, Error> in
+                do {
+                    return .success(try await loader(1, nil, .all, ""))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            guard let self, self.countGeneration == generation else { return }
+            if case .success(let page) = result {
+                self.applyTotalCount(page.totalCount, revision: revision)
+            }
         }
     }
 
     func cancel() {
         indexGeneration = UUID()
         recordGeneration = UUID()
+        criteriaGeneration = UUID()
+        indexPreparationCancelled.set(true)
+        indexPreparationGeneration = UUID()
+        indexWorker?.cancel()
+        indexWorker = nil
+        indexPreparationWorker?.cancel()
+        indexPreparationWorker = nil
+        olderWorker?.cancel()
+        olderWorker = nil
         indexTask?.cancel()
+        olderTask?.cancel()
         recordTask?.cancel()
+        criteriaTask?.cancel()
+        countRefreshTask?.cancel()
         indexTask = nil
+        olderTask = nil
         recordTask = nil
+        criteriaTask = nil
+        countRefreshTask = nil
         isLoadingIndex = false
         isLoadingRecord = false
+        isLoadingOlder = false
+        isPreparingIndex = false
+    }
+
+    private func matches(_ summary: RecoveryHistorySummary) -> Bool {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return filter.includes(summary)
+            && (needle.isEmpty || summary.searchableText.contains(needle) || (summary.appName?.lowercased().contains(needle) ?? false))
     }
 }
 
@@ -291,7 +750,7 @@ struct HistoryWorkspaceView: View {
                 .controlSize(.large)
                 .disabled(model.isLoadingIndex)
                 .help("重新读取本地语音索引")
-                Text("\(model.index.records.count) 条")
+                Text("\(max(model.totalCount, model.index.records.count)) 条")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.secondary)
                 Text("·").foregroundStyle(.tertiary)
@@ -312,7 +771,10 @@ struct HistoryWorkspaceView: View {
                     Image(systemName: "magnifyingglass")
                         .font(SettingsTypography.control)
                         .foregroundStyle(.secondary)
-                    TextField("搜索文字、应用或日期", text: $model.query)
+                    TextField("搜索文字、应用或日期", text: Binding(
+                        get: { model.query },
+                        set: { model.setQuery($0) }
+                    ))
                         .textFieldStyle(.plain)
                         .font(SettingsTypography.control)
                         .controlSize(.large)
@@ -329,7 +791,10 @@ struct HistoryWorkspaceView: View {
                         .stroke(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 1)
                 )
 
-                Picker("筛选", selection: $model.filter) {
+                Picker("筛选", selection: Binding(
+                    get: { model.filter },
+                    set: { model.setFilter($0) }
+                )) {
                     ForEach(HistoryFilter.allCases) { filter in
                         Text(filter.title)
                             .font(SettingsTypography.control)
@@ -349,11 +814,27 @@ struct HistoryWorkspaceView: View {
 
             if let error = model.indexError {
                 HistoryEmptyState(title: "History 读取失败", symbol: "exclamationmark.triangle", detail: error)
+            } else if let preparation = model.indexPreparation {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在补建历史时间索引")
+                        .font(.system(size: 15, weight: .medium))
+                    Text("已确认 \(preparation.candidatesPrepared) 条，待确认 \(preparation.pendingCandidates) 条；完成后只显示准确的最新十条。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("继续补建") { model.continueIndexPreparation() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                        .disabled(model.isLoadingIndex)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.index.records.isEmpty && model.isLoadingIndex {
                 ProgressView("正在读取语音记录…")
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.index.records.isEmpty {
+            } else if model.index.records.isEmpty && model.totalCount == 0 {
                 HistoryEmptyState(title: "还没有语音记录", symbol: "waveform", detail: "按 F5 完成一次录音后会出现在这里。")
             } else if model.filteredRecords.isEmpty {
                 HistoryEmptyState(title: "没有匹配的语音", symbol: "magnifyingglass", detail: "换一个关键词或筛选条件。")
@@ -380,9 +861,40 @@ struct HistoryWorkspaceView: View {
                 }
             }
 
+            if model.hasMore || model.isLoadingOlder || model.loadOlderError != nil {
+                VStack(spacing: 5) {
+                    Button {
+                        model.loadOlder()
+                    } label: {
+                        HStack(spacing: 7) {
+                            if model.isLoadingOlder {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "clock.arrow.circlepath")
+                            }
+                            Text(model.isLoadingOlder ? "正在读取更早记录…" : "加载更早记录")
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    .disabled(model.isLoadingOlder)
+
+                    if let error = model.loadOlderError {
+                        Text(error)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.red)
+                            .lineLimit(2)
+                    }
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+            }
+
             Divider()
             HStack(spacing: 6) {
-                Label("原声与阶段证据仅保存在本机", systemImage: "lock")
+                Label("已显示 \(model.index.records.count) 条 · 原声与阶段证据仅保存在本机", systemImage: "lock")
                 Spacer()
                 if model.index.unreadableCount > 0 {
                     Text("\(model.index.unreadableCount) 条不可读")

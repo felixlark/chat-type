@@ -83,8 +83,9 @@ struct PreferencesView: View {
     let onSave: (AppConfig) -> Result<Void, any Error>
     let onImportAppleContactRemarks: () async -> Result<TerminologyImportResult, any Error>
     let onImportWeixinRemarks: () async -> Result<TerminologyImportResult, any Error>
-    let onLoadHistoryIndex: @Sendable () throws -> RecoveryHistoryIndex
+    let onLoadHistoryPage: @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage
     let onLoadHistoryRecord: @Sendable (UUID) throws -> RecoveryRecord?
+    let onPrepareHistoryIndex: @Sendable () throws -> Void
     let recoveryDirectoryURL: URL
     let onRetryRecoveryRecord: (RecoveryRecord, UUID?) -> Void
     let onReprocessRecoveryRecord: (RecoveryRecord, UUID?) -> Void
@@ -99,8 +100,16 @@ struct PreferencesView: View {
         onSave: @escaping (AppConfig) -> Result<Void, any Error>,
         onImportAppleContactRemarks: @escaping () async -> Result<TerminologyImportResult, any Error>,
         onImportWeixinRemarks: @escaping () async -> Result<TerminologyImportResult, any Error>,
-        onLoadHistoryIndex: @escaping @Sendable () throws -> RecoveryHistoryIndex,
+        onLoadHistoryPage: @escaping @Sendable (Int, RecoveryHistoryPageCursor?, HistoryFilter, String) throws -> RecoveryHistoryIndexPage,
         onLoadHistoryRecord: @escaping @Sendable (UUID) throws -> RecoveryRecord?,
+        onPrepareHistoryIndex: @escaping @Sendable () throws -> Void = {},
+        onHistoryIndexStatus: @escaping @Sendable () throws -> RecoveryHistoryIndexStatus = { .complete },
+        onPrepareHistoryIndexBatch: @escaping @Sendable (Int, @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation = { _, _ in
+            RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
+        },
+        onPrepareHistoryIndexURLs: @escaping @Sendable ([URL], @escaping @Sendable () -> Bool) throws -> RecoveryHistoryIndexPreparation = { _, _ in
+            RecoveryHistoryIndexPreparation(journalFilesRead: 0, hadIndexBefore: true, usedIndex: true)
+        },
         recoveryDirectoryURL: URL,
         onRetryRecoveryRecord: @escaping (RecoveryRecord, UUID?) -> Void,
         onReprocessRecoveryRecord: @escaping (RecoveryRecord, UUID?) -> Void,
@@ -125,8 +134,12 @@ struct PreferencesView: View {
         _usage = StateObject(wrappedValue: SettingsResource(SettingsPolishUsage()) { try SettingsPolishUsage.read() })
         _historyWorkspace = StateObject(wrappedValue: HistoryWorkspaceModel(
             recoveryDirectoryURL: recoveryDirectoryURL,
-            onLoadIndex: onLoadHistoryIndex,
-            onLoadRecord: onLoadHistoryRecord
+            onLoadPage: onLoadHistoryPage,
+            onLoadRecord: onLoadHistoryRecord,
+            onPrepareIndex: onPrepareHistoryIndex,
+            onHistoryIndexStatus: onHistoryIndexStatus,
+            onPrepareIndexBatch: onPrepareHistoryIndexBatch,
+            onPrepareIndexURLs: onPrepareHistoryIndexURLs
         ))
         _copiedDeviceCode = State(initialValue: nil)
         _selectedSection = State(initialValue: focusRecoveryHistory ? .recovery : .account)
@@ -134,8 +147,9 @@ struct PreferencesView: View {
         self.onSave = onSave
         self.onImportAppleContactRemarks = onImportAppleContactRemarks
         self.onImportWeixinRemarks = onImportWeixinRemarks
-        self.onLoadHistoryIndex = onLoadHistoryIndex
+        self.onLoadHistoryPage = onLoadHistoryPage
         self.onLoadHistoryRecord = onLoadHistoryRecord
+        self.onPrepareHistoryIndex = onPrepareHistoryIndex
         self.recoveryDirectoryURL = recoveryDirectoryURL
         self.onRetryRecoveryRecord = onRetryRecoveryRecord
         self.onReprocessRecoveryRecord = onReprocessRecoveryRecord
