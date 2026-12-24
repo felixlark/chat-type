@@ -178,8 +178,14 @@ struct TerminologyNormalizer: TranscriptNormalizing {
         let correctionReplacementKeys = protectedCorrectionReplacementKeys(from: importedEntries)
 
         let candidateIndex = terminologyCandidateIndex(for: importedEntries)
-        let exactCandidates = exactCandidates(in: output, index: candidateIndex)
-        let relevantHintTerms = exactHintCandidates(in: output, hintTerms: hintTerms)
+        let exactMatchKey = looseMatchKey(for: output)
+        let exactMatchGate = EntryKeyMatchGate(textKey: exactMatchKey)
+        let exactCandidates = exactCandidates(
+            textKey: exactMatchKey,
+            gate: exactMatchGate,
+            index: candidateIndex
+        )
+        let relevantHintTerms = exactHintCandidates(in: hintTerms, gate: exactMatchGate)
 
         let exactPass = applyExactRules(
             to: output,
@@ -477,20 +483,33 @@ struct TerminologyNormalizer: TranscriptNormalizing {
         index: TerminologyCandidateIndex
     ) -> [TerminologyEntry] {
         let textKey = looseMatchKey(for: text)
+        return exactCandidates(
+            textKey: textKey,
+            gate: EntryKeyMatchGate(textKey: textKey),
+            index: index
+        )
+    }
+
+    private func exactHintCandidates(in text: String, hintTerms: [String]) -> [String] {
+        let textKey = looseMatchKey(for: text)
+        return exactHintCandidates(in: hintTerms, gate: EntryKeyMatchGate(textKey: textKey))
+    }
+
+    private func exactCandidates(
+        textKey: String,
+        gate: EntryKeyMatchGate,
+        index: TerminologyCandidateIndex
+    ) -> [TerminologyEntry] {
         guard !textKey.isEmpty else {
             return []
         }
-        let gate = EntryKeyMatchGate(textKey: textKey)
-
         return index.terms.compactMap { indexed in
             indexed.exactKeys.contains(where: gate.matchesKey) ? indexed.entry : nil
         }
     }
 
-    private func exactHintCandidates(in text: String, hintTerms: [String]) -> [String] {
-        let textKey = looseMatchKey(for: text)
-        let gate = EntryKeyMatchGate(textKey: textKey)
-        return normalizedTerms(from: hintTerms).filter { term in
+    private func exactHintCandidates(in hintTerms: [String], gate: EntryKeyMatchGate) -> [String] {
+        normalizedTerms(from: hintTerms).filter { term in
             gate.matchesNonEmptyKey(looseMatchKey(for: term))
         }
     }
