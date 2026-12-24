@@ -725,10 +725,6 @@ final class AppCoordinator {
                         detail: self.statusDetail(for: outcome)
                     )
                     self.overlay.showResult(text: prepared.finalText, outcome: outcome)
-                    if case .copiedToClipboard(let reason) = outcome,
-                       reason == .originalTargetUnavailable || reason == .pasteNotDelivered {
-                        self.notifier.notify(title: "ChatType · 终稿已复制", body: reason.overlaySubtitle)
-                    }
                     if let reason = prepared.stages?.polishProtectionReason {
                         self.statusMenu?.update(state: .ready, detail: reason)
                         self.notifier.notify(title: "ChatType · 已保留识别原文", body: reason)
@@ -743,7 +739,7 @@ final class AppCoordinator {
                                 try self.recoveryRecorder.record(RecoveryRecordInput(timestamp: Date(), sourceAudioURL: audio.fileURL,
                                     durationMs: audio.durationMs, asrText: prepared.rawText, polishText: prepared.stages?.polishOutput,
                                     appName: launchAppContext?.localizedName, appBundleIdentifier: launchAppContext?.bundleIdentifier,
-                                    outcome: "readyToInject", errorMessage: error.localizedDescription, snapshot: transcriptionConfig,
+                                    outcome: "outputUnknown", errorMessage: error.localizedDescription, snapshot: transcriptionConfig,
                                     attemptID: attemptID, stages: prepared.stages ?? DictationStageAudit(asrText: prepared.rawText, finalText: prepared.finalText),
                                     injectionSnapshot: injectionConfig))
                             } catch {
@@ -764,9 +760,13 @@ final class AppCoordinator {
                     self.activeSessionID = nil
                     self.statusMenu?.update(state: .error, detail: error.localizedDescription)
                     let message = outputWritten ? "文字已经输出，但结果保存未完成；请先核对目标，避免重复粘贴。\(error.localizedDescription)" : "保存或输出未完成；未报告成功。\(error.localizedDescription)"
-                    if case EditorDeliveryError.outputUnknown = error { self.overlay.showOutputUnconfirmed(message) }
-                    else { self.overlay.showError(message) }
-                    self.notifier.notify(title: "ChatType", body: message)
+                    if outputSealed && !outputWritten {
+                        // The final text is recoverable. Never replay a possibly delivered paste.
+                        self.overlay.showOutputUnconfirmed(error is InjectionError ? "终稿已存历史" : "请核对输入框")
+                    } else {
+                        self.overlay.showError(message)
+                        self.notifier.notify(title: "ChatType", body: message)
+                    }
                     self.launchAppContext = nil
                 }
 
@@ -1089,7 +1089,7 @@ final class AppCoordinator {
     }
 
     private func runOverlayDemo() {
-        placeOverlayDemoOnRightScreen()
+        guard prepareOverlayAcceptanceScreen() else { return }
         let demoLevels: [CGFloat] = [0.14, 0.28, 0.46, 0.72, 0.54, 0.32, 0.18, 0.64]
 
         state = .processing
@@ -1129,7 +1129,7 @@ final class AppCoordinator {
     }
 
     private func runOverlayDemoState(_ demoState: OverlayDemoState) {
-        placeOverlayDemoOnRightScreen()
+        guard prepareOverlayAcceptanceScreen() else { return }
         state = .processing
         statusMenu?.update(state: .demo, detail: "Overlay demo")
 
@@ -1160,10 +1160,15 @@ final class AppCoordinator {
         }
     }
 
-    private func placeOverlayDemoOnRightScreen() {
-        guard let screen = NSScreen.screens.max(by: { $0.frame.maxX < $1.frame.maxX }),
-              let controller = overlay as? OverlayController else { return }
+    private func prepareOverlayAcceptanceScreen() -> Bool {
+        guard let screen = NSScreen.screens.first(where: { PreferencesWindowPlacement.isBuiltIn($0) }),
+              let controller = overlay as? OverlayController else {
+            logger.error("Overlay verification requires the built-in display")
+            NSApplication.shared.terminate(nil)
+            return false
+        }
         controller.debugSetGeometry(visible: screen.visibleFrame)
+        return true
     }
 
     private func startRecordingLevelUpdates() {
