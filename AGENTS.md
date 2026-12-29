@@ -1,41 +1,18 @@
 # ChatType Runbook
 
-每个可独立验收的新目标各开一条短 Issue，绑定一名新专员。不得向旧案追加新目标。原验收范围内的补证、退修与收尾沿原案办理。保留既有授权、暂停和唯一写入权。
+按[团队接单规则](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#直接交办准入与执行身份绑定)核原案、授权和暂停。独立新目标一案一名新专员，补证退修沿原案。秘书直连专员，决定与成果按原案 C1–C5 读回。跨线程按[角色矩阵](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#a2a-角色矩阵)优先原生 Queue，忙碌或未知必须排队，仅确认空闲可直接启动。
 
-## 岗位分工
+按事项查[九部门入口速查](https://github.com/smart-shadow/Cabinet/blob/main/data/department-skill-catalog.md#九部门入口速查)。工程从 Development 进入，实施前读 professional-engineering-baseline，再按需加载 GSE。各功能独立使用 Codex Worktree 和 PR，仅互斥实际冲突写入。保留在途改动，未知先对账，按授权交付并实测。
 
-- **专员** 在原案授权范围办理具体任务，核实交付结果，记录证据、未验项和阻塞。共享现场由一人写入。
+涉及 iPhone／iPad 真机时，先读[真机测试与证据](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#ios-真机测试入口)。只用 Ghosthand，故障不回退 UI 自动化，模拟器不替代真机。
+
+本项目是 macOS 应用。
+
+合并前处理实质评审意见，按项目必需检查与风险审查，不额外等待指定的云评审渠道。
 
 **交付与验收**　用可复现输入核结果与耗时，检查中断恢复、重复输入和内容完整性。
 
-## 团队项目职责
-
-- 目标和重要取舍由用户决定，秘书记录并核对；本项目正式任务与跨组织公文通过 GitHub Issue／PR 流转，项目组内部在已授权范围使用 A2A。
-- 共用制度以 [Cabinet/TEAM.md](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md) 为正本，版本校验见[六、制度与跨端同步](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#六制度与跨端同步)和[12.4 制度与跨端同步](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#124-制度与跨端同步)。本仓 `AGENTS.md` 保留当前项目专业边界和执行方法。
-研究、内容和其他专业事项按实际需要选用相应 Skill。
-- 三个入口的准入、Issue／专员绑定、标题和闭环沿 [TEAM.md 直接交办准入与执行身份绑定](https://github.com/smart-shadow/Cabinet/blob/main/TEAM.md#直接交办准入与执行身份绑定) 办理：GitHub Issue 入口、Codex 找承办专员入口、用户直接创建任务入口。本仓不另立重复政策；真实任务在原 Issue 或 PR 记录实际加载的 Skill、落实的检查和可复核结果。
-
-## 项目决策与事件办理
-
-- 秘书按团队现行正本办理接单、澄清、查重、分派、协调与验收；除实际交办、Codex Queue 来件、原 Issue／PR 进展和专员回件外，既有正式定时触发仍照常办理，保持既有授权、暂停、待答、`unknown` 和唯一 writer；本仓规则不新增调度，也不改变既有调度。
-- A2A 按接收方角色路由。Issue 读回、对应角色投递回执、实际消费和实际开工分别举证。
-先在唯一 Issue 写清目标、来源、授权、交付物、验收条件、责任人、唯一 writer、暂停／待答和下一动作并读回；随后向已绑定专员官方直投。A2A 必须带原 Issue 链接并复述同版目标、交付物、验收条件、授权边界和返回要求；Issue 或 A2A 任一侧缺失、读回失败或内容冲突，不称正式派工。
-- 专员完成回程采用双写闭环。回件地址由已核秘书登记解析，不手填收件线程号；发送前可省略 `--send` 先核对。发送回执只证明已提交回件，不证明已消费、验收或结案；不得以 GitHub 自动提醒或“秘书知道我在看”替代完成回件。Issue／PR 是事实层，A2A 是通知层，秘书消费和验收是验收层。
-- 每项投递读回后继续本次其余目标，全部取得回执或登记阻塞后统一回报。回执齐备后不得继续巡办、轮询、催办、原地等待或处理无关待办；本轮未处理的检查项保留给下一正式触发或原案事件，下一回合从上一成功水位重扫。回复写清原 Issue、实际承办入口、当前证明层级和用户是否仍需动作；不在同一回合等待 ACK、Queue 消费、实际开工、构建、安装、发布、设备验收或最终完成，也不为“看它跑完”重复轮询、人工催办或另建任务。实际消费、开工和后续成果由原 Issue／PR、专员回件或既有正式触发在后续回合核验。已有暂停、共享现场唯一 writer 和安全止损保持原状；用户明确要求本轮持续盯办时按该明确要求办理。本项目不因此启用或恢复任何调度。
-- 用户可见回复按当次任务直接说明结果、当前状态、证据、未验项和下一动作，不套跨线程消息格式。跨线程 A2A 才使用现行消息模板的五节、固定句和机读尾；用户可见回复不是 A2A，不带来源行、A2A 固定句或机读尾。确需用户决定业务、范围、授权、验收、返工、继续或暂停时，沿原 Issue 交秘书逐案呈请；不以本仓规则改变调度或恢复任何已暂停自动化。
-- 正式事项有 Project 时，仍以原 Issue 和 TEAM §12.1 的阶段为进度与审批正本。交办返回只证明 Issue 读回和对应角色投递结果，不得写成已消费、已开工或已验收。
-- 需用户决定时，由秘书核原案、原生状态和同版评审，在 Chat 原会话逐案发卡，真实答复只回写一次。专员不在任务线程请示，不在 Issue 正文设投票控件。同案同阶段同版本不重复请示，保留决定键、事实版本和原回件地址，未答或未知不代选、不重放。本人认证及平台强制操作按原授权边界办理。
-- 同一 `decision_key`／`fact_revision` 已呈请后不重复发卡或催选；答复回写原 Issue 一次后由原承办继续。存量未答卡只在唯一原 Issue 迁移一次，保留原决定键和事实版本；已答决定按真实答复继续，归属或答复无法核实的保留 `unknown`，不得视为默认。已有原 Issue 时，补充办理依据、事实或凭证也沿该 Issue；尚无 Issue 的纯问答、事实核实可保留原对话，出现上述选择时先按独立目标建新案，同一在途请求沿原案。
-
-## iOS 真机测试
-
-- 本项目当前是 macOS 应用，没有独立 iOS Skill 或 iOS 实现；若本项目今后承担真实 iPhone／iPad 调试或验收，实际入口仍是本根规则。真机操作只使用 Ghosthand Skill／CLI 的截图、设备端 OCR、点击、滑动、输入和日志能力，禁止 XCUITest、XCUIAutomation、Appium／WDA 或其他 UI Automation。
-- Simulator 上的 Swift Testing、单元／集成测试和必要的语义 UI 测试可以使用，但不能替代真机证据。Ghosthand 不可用、设备未连接或签名／配对失败时，按工具故障记录阻点、影响和恢复条件，禁止回退 UI Automation。
-- 真机证据至少记录 Ghosthand 版本、实际设备与 OS、构建号、目标旅程、关键截图／OCR、操作结果和未验项。首个适用真机任务必须记录实际采用；只收到通知、只安装 Ghosthand 或只修改文档都不算 `adopted`。
-
 ## Repo Scope
-
-专员在既有主 Issue 核对授权、原专员、暂停、待答和结果未知的操作。每项实施只绑定一个原案和一名专员，仅在原验收范围内沿原线程办理；在 Issue 记录线程 ID，在该线程记录原案 URL，并读回标题 `专员 #<编号>｜<具体事项>`。普通讨论无需立项。
 
 同一工作树、设置栈集成及安装现场各由一名已登记的写入人操作。接手前在原案记录候选、未提交改动归属与交接状态；保留暂停事项，先对账结果未知的操作。从干净的集成基线提交 PR，评审通过后按依赖集成。
 
@@ -138,21 +115,8 @@
 
 ## 限制类改动规则
 
-1. 新增或调小任何上限、槽位、名额、闸门、门槛、退避（包括并发数、负载准入、超时退避等）时，PR 正文须单列「新增限制」一节，写明位置、默认值和依据，经仓库负责人定稿后才可合并。此类改动不得绕过 PR 直接进入 main。
+1. 新增或调小任何上限、槽位、名额、闸门、门槛、退避（包括并发数、负载准入、超时退避等）时，PR 正文须单列「新增限制」一节，写明位置、默认值和依据。此类改动不得绕过 PR 直接进入 main。
 2. 资源类参数默认不限、只观测；确需限制时须通过显式配置开启，不得在代码中写死最大值。外部硬限制（如外部接口限流、部署锁）须在注释中写明来源。
-
-### Limit-change rules (English translation)
-
-1. When adding or lowering any limit, slot count, quota, gate, threshold, or backoff (including concurrency, load admission, and timeout backoff), the PR body must include a separate “新增限制” (New limits) section stating the location, default value, and rationale. The repository owner must finalize the change before it can be merged. Such changes must not bypass a PR to enter main directly.
-2. Resource parameters default to unlimited operation with observation only. Any necessary limit must be enabled through explicit configuration; do not hard-code maximum values. Comments must cite the source of external hard limits, such as external API rate limits or deployment locks.
-
-## 合并前评审
-
-合并前须等待 Codex 自动评审完成，且评审意见已全部处理清零（无未解决的阻塞性评论）之后，方可合并。不得在评审结果出来之前合并。
-
-### Pre-merge review (English translation)
-
-Before merging, wait for Codex automatic review to finish and address all review feedback, leaving no unresolved blocking comments. Do not merge before the review results are available.
 
 在原案授权范围内，核输入、润色保真和安装版交互。
 
