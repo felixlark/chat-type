@@ -41,6 +41,19 @@ final class DoubaoURLSocket: DoubaoSocket, @unchecked Sendable {
 }
 
 actor DoubaoLiveState {
+    // Opt in only from streaming-evaluate. Do not retain old captions or record
+    // metrics for normal dictation. Counts include case, spacing and punctuation.
+    struct PreviewChange: Sendable {
+        let tick: UInt64
+        let length: Int
+        let replacedSuffix: Int
+    }
+    private(set) var previewChanges: [PreviewChange]?
+
+    init(recordPreviewChanges: Bool = false) {
+        previewChanges = recordPreviewChanges ? [] : nil
+    }
+
     private(set) var finished: RecordedAudio?
     private(set) var finishedAtNs: UInt64?
     private(set) var preview = ""
@@ -52,7 +65,15 @@ actor DoubaoLiveState {
         finished = audio
     }
     func update(_ text: String) {
-        if firstTextAtNs == nil, !text.isEmpty { firstTextAtNs = DispatchTime.now().uptimeNanoseconds }
+        if previewChanges != nil, text != preview {
+            let tick = DispatchTime.now().uptimeNanoseconds
+            if firstTextAtNs == nil, !text.isEmpty { firstTextAtNs = tick }
+            let shared = zip(preview, text).prefix(while: { $0.0 == $0.1 }).count
+            previewChanges?.append(.init(tick: tick, length: text.count,
+                                         replacedSuffix: preview.count - shared))
+        } else if firstTextAtNs == nil, !text.isEmpty {
+            firstTextAtNs = DispatchTime.now().uptimeNanoseconds
+        }
         preview = text
     }
     private(set) var connectionFailed = false
@@ -66,8 +87,9 @@ actor DoubaoLiveState {
 final class DoubaoLiveRecognition {
     let state: DoubaoLiveState
     private let task: Task<TranscriptionResult, Error>
-    init(url: URL, sessionAudit: (@Sendable ([DoubaoSessionAttempt]) throws -> Void)? = nil) {
-        let state = DoubaoLiveState()
+    init(url: URL, recordPreviewChanges: Bool = false,
+         sessionAudit: (@Sendable ([DoubaoSessionAttempt]) throws -> Void)? = nil) {
+        let state = DoubaoLiveState(recordPreviewChanges: recordPreviewChanges)
         self.state = state
         task = Task.detached {
             do {

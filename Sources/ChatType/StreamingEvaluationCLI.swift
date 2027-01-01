@@ -82,7 +82,8 @@ enum StreamingEvaluationCLI {
             observations.receive(sessions)
             try recovery.recordASRSessions(audioURL: growing, attemptID: attemptID, sessions: sessions)
         }
-        let live = t.provider == .doubaoIME ? DoubaoLiveRecognition(url: growing, sessionAudit: sessionAudit) : nil
+        let live = t.provider == .doubaoIME ? DoubaoLiveRecognition(
+            url: growing, recordPreviewChanges: true, sessionAudit: sessionAudit) : nil
         defer { live?.cancel() }
         let (stopTick, sealMs) = try await capture.value
         var audio = RecordedAudio(fileURL: growing, durationMs: pcm.count * 1000 / 32_000)
@@ -150,6 +151,9 @@ enum StreamingEvaluationCLI {
                 appName: nil, appBundleIdentifier: nil, outcome: "error", errorMessage: stages.error,
                 snapshot: t, attemptID: attemptID, stages: stages, injectionSnapshot: config.injection))
         }
+        if let live, let changes = await live.state.previewChanges {
+            row["previewChanges"] = previewRows(changes, start: captureTick, stop: stopTick)
+        }
         if let live, let tick = await live.state.firstTextAtNs {
             row["firstPreviewMs"] = Double(tick - captureTick) / 1_000_000
             row["previewDuringCapture"] = tick < stopTick
@@ -162,6 +166,17 @@ enum StreamingEvaluationCLI {
         try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys, .prettyPrinted]).write(to: output, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: output.path)
         print("Streaming evaluation \(row["status"] ?? "unknown"); evidence retained.")
+    }
+
+    // These are recognizer revisions, not HUD renders. The producer's stop
+    // timestamp excludes queued refinements delivered after the last PCM frame.
+    static func previewRows(_ changes: [DoubaoLiveState.PreviewChange],
+                            start: UInt64, stop: UInt64) -> [[String: Any]] {
+        changes.map { change in
+            ["elapsedMs": Double(change.tick - start) / 1_000_000,
+             "duringCapture": change.tick < stop, "characters": change.length,
+             "replacedSuffixCharacters": change.replacedSuffix]
+        }
     }
 
     private static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }

@@ -585,3 +585,34 @@ private struct SafetyTestASR: Transcriber {
     #expect(result.metrics.liveFinishToLastSendMs != nil)
     #expect(result.metrics.sessionFinishWaitMs != nil)
 }
+
+@Test func doubaoEvaluationReportsOnlyChangedCaptionsAndSeparatesStop() async throws {
+    let state = DoubaoLiveState(recordPreviewChanges: true)
+    for s in ["", "去", "去", "去北京", "去北海", "去北", "", "新稿"] {
+        await state.update(s)
+    }
+    let changes = try #require(await state.previewChanges)
+    #expect(changes.map(\.length) == [1, 3, 3, 2, 0, 2])
+    #expect(changes.map(\.replacedSuffix) == [0, 0, 1, 1, 2, 0])
+    #expect(await state.firstTextAtNs == changes.first?.tick)
+    let rows = StreamingEvaluationCLI.previewRows([
+        .init(tick: 2_000_000, length: 1, replacedSuffix: 0),
+        .init(tick: 3_000_000, length: 2, replacedSuffix: 1),
+        .init(tick: 4_000_000, length: 2, replacedSuffix: 1)
+    ], start: 1_000_000, stop: 3_000_000)
+    #expect(rows.compactMap { $0["duringCapture"] as? Bool } == [true, false, false])
+    #expect(rows.compactMap { $0["elapsedMs"] as? Double } == [1, 2, 3])
+    #expect(rows.allSatisfy { Set($0.keys) == ["elapsedMs", "duringCapture", "characters", "replacedSuffixCharacters"] })
+    #expect(JSONSerialization.isValidJSONObject(rows))
+}
+
+@Test func doubaoNormalDictationDoesNotKeepPreviewMetrics() async {
+    let state = DoubaoLiveState()
+    await state.update("")
+    #expect(await state.firstTextAtNs == nil)
+    await state.update("第一版")
+    await state.update("第二版")
+    #expect(await state.firstTextAtNs != nil)
+    #expect(await state.preview == "第二版")
+    #expect(await state.previewChanges == nil)
+}
