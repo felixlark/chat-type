@@ -130,7 +130,7 @@ struct DictationPipeline: DictationPreparing, DictationStageRerunning {
                     )
                     stages.polishOutput = polished.providerText ?? polished.text
                     stages.polishOutputs = [polished.providerText ?? polished.text]
-                    stages.polishProtectionReason = polished.protectionReason
+                    stages.recordProtection(polished)
                     try audit?(stages)
 
                     if isSuspiciousPolishTruncation(original: prePolish.text, polished: polished.text) {
@@ -141,7 +141,7 @@ struct DictationPipeline: DictationPreparing, DictationStageRerunning {
                         )
                         stages.polishOutput = polished.providerText ?? polished.text
                         stages.polishOutputs?.append(polished.providerText ?? polished.text)
-                        stages.polishProtectionReason = polished.protectionReason
+                        stages.recordProtection(polished)
                         try audit?(stages)
                     }
 
@@ -231,7 +231,7 @@ struct DictationPipeline: DictationPreparing, DictationStageRerunning {
                 )
                 stages.polishOutput = polished.providerText ?? polished.text
                 stages.polishOutputs = [polished.providerText ?? polished.text]
-                stages.polishProtectionReason = polished.protectionReason
+                stages.recordProtection(polished)
                 try audit?(stages)
 
                 if isSuspiciousPolishTruncation(original: prePolish.text, polished: polished.text) {
@@ -244,7 +244,7 @@ struct DictationPipeline: DictationPreparing, DictationStageRerunning {
                     )
                     stages.polishOutput = polished.providerText ?? polished.text
                     stages.polishOutputs?.append(polished.providerText ?? polished.text)
-                    stages.polishProtectionReason = polished.protectionReason
+                    stages.recordProtection(polished)
                     try audit?(stages)
                 }
                 polishMs = elapsedMilliseconds(since: polishStarted)

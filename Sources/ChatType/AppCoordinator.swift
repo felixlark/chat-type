@@ -727,7 +727,8 @@ final class AppCoordinator {
                     self.overlay.showResult(text: prepared.finalText, outcome: outcome)
                     if let reason = prepared.stages?.polishProtectionReason {
                         self.statusMenu?.update(state: .ready, detail: reason)
-                        self.notifier.notify(title: "ChatType · 已保留识别原文", body: reason)
+                        let title = prepared.stages?.partialPolishText == nil ? "已保留识别原文" : "已局部修订"
+                        self.notifier.notify(title: "ChatType · \(title)", body: reason)
                     }
                     self.launchAppContext = nil
                 } catch {

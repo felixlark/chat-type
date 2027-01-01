@@ -121,6 +121,10 @@ private func doubaoJSON(_ object: Any) throws -> Data { try JSONSerialization.da
     })
     let result = try await organizer.polish(text: "请保留测试草稿。", terminologyEntries: [], hintTerms: [])
     #expect(result.text == "请保留测试草稿。")
+    #expect(result.explicitNoRewrite)
+    var audit = DictationStageAudit(polishOutput: result.text)
+    audit.recordProtection(result)
+    #expect(audit.explicitNoRewrite == true && audit.selectedPolishText == result.text)
     #expect(result.provider == .doubaoIME)
     #expect(!result.applied)
 }
@@ -296,6 +300,8 @@ private final class TestDoubaoSocket: DoubaoSocket, @unchecked Sendable {
     #expect(result.metrics.provider == .doubaoIME)
     #expect(socket.methods == ["StartTask", "StartSession"] + Array(repeating: "TaskRequest", count: 4) + ["FinishSession"])
     #expect(socket.wasClosed)
+    #expect(result.metrics.protocolSessions?.last?.sentAudioFrames == 4)
+    #expect(result.metrics.protocolSessions?.last?.sessionStartedMs != nil)
     #expect(result.metrics.uploadedBytes == 4 * 160) // 4 x 20ms at64kbps, not codec defaults.
     let payload = try #require(socket.sessionPayload)
     let session = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
@@ -416,6 +422,8 @@ private final class RecoverySocketSequence: @unchecked Sendable {
     let r = try await DoubaoTranscriber(keyProvider: { "test-only" }, socketFactory: { _ in sequence.make() })
         .transcribe(RecordedAudio(fileURL: url, durationMs: 80))
     #expect(sequence.created == 2)
+    #expect(r.metrics.protocolSessions?.last?.sentAudioFrames == 4)
+    #expect(r.metrics.protocolSessions?.first?.sentAudioFrames != nil)
     #expect(r.text == "完整识别。")
     #expect(r.metrics.protocolSessions?.map(\.outcome) == ["failed", "success"])
     #expect(r.metrics.protocolSessions?.first?.code == 50_700_000)
@@ -720,6 +728,8 @@ private struct SafetyTestASR: Transcriber {
     } catch let failure as DoubaoTranscriptionFailure {
         #expect(failure.underlyingError as? DoubaoError == .stalled("TaskStarted"))
         #expect(failure.sessions?.first?.code == 50_700_000)
+        #expect(failure.sessions?.first?.sessionStartedMs == nil)
+        #expect(failure.sessions?.first?.sentAudioFrames == 0)
         #expect(failure.sessions?.first?.reason == "network idle timeout")
         #expect(sequence.created == 1)
     }
@@ -773,4 +783,58 @@ private struct SafetyTestASR: Transcriber {
     #expect(StreamingEvaluationCLI.captionEdits("", "好") == 1)
     #expect(StreamingEvaluationCLI.captionEdits("好", "") == 1)
     #expect(boundary.stop().1 == nil)
+}
+
+@Test func doubaoIndependentWordRepairPreservesOriginalPunctuationAndProviderEvidence() async throws {
+    let spoken = "一部讲话的智能手机，也是顺应互联网时代管理偏平化的趋势。"
+    let rewritten = "一部可以讲话的智能手机；也是顺应互联网时代管理扁平化的趋势。"
+    let organizer = DoubaoTextOrganizer(loader: { request in
+        let completed = try doubaoJSON(["content": rewritten])
+        return (Data("event:scene.completed\ndata:".utf8) + completed + Data("\n\nevent:done\ndata:[DONE]\n\n".utf8),
+                HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    })
+    let r = try await organizer.polish(text: spoken, terminologyEntries: [], hintTerms: [])
+    #expect(r.text == "一部讲话的智能手机，也是顺应互联网时代管理扁平化的趋势。")
+    #expect(r.providerText == rewritten)
+    #expect(r.applied && r.protectionReason != nil)
+    let locked = TerminologyEntry(type: .correction, original: "偏平化", replacement: "偏平化",
+                                  aliases: [], source: "user", usageCount: 0, createdAt: "test")
+    let preserved = try await organizer.polish(text: spoken, terminologyEntries: [locked], hintTerms: [])
+    #expect(!preserved.applied && preserved.text == spoken)
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+    let prepared = try await DictationPipeline(transcriber: SafetyTestASR(text: spoken), normalizer: TerminologyNormalizer(),
+        importedEntries: [], hintTerms: [], textPolisher: organizer).prepare(audio: RecordedAudio(fileURL: url, durationMs: 100))
+    #expect(prepared.finalText == r.text)
+    #expect(prepared.stages?.polishOutput == rewritten)
+    #expect(prepared.stages?.polishProtectionReason != nil)
+    let config = TranscriptionConfig()
+    let record = RecoveryRecord(id: UUID(), timestamp: Date(), audioFileName: "test.wav", audioDurationMs: 100,
+        asrText: spoken, polishText: rewritten, appName: nil, appBundleIdentifier: nil, outcome: "copied", errorMessage: nil,
+        snapshot: config, attempts: [.init(id: UUID(), startedAt: Date(), snapshot: config, stages: prepared.stages!, outcome: "copied")])
+    let preview = try #require(RecoveryHistoryPreview.recentItems(from: [record], kind: .polish, limit: 1).first)
+    #expect(preview.copyText == r.text)
+    #expect(preview.text.hasPrefix("已局部修订"))
+    let stages = try #require(prepared.stages)
+    #expect(stages.selectedPolishText == r.text)
+    var interrupted = stages
+    interrupted.finalText = nil
+    interrupted.error = "中断"
+    var pending = record
+    pending.attempts = [.init(id: UUID(), startedAt: Date(), snapshot: config, stages: interrupted, outcome: "error")]
+    let detail = HistoryRecordPresentation(record: pending, selectedAttemptID: nil, audioAvailable: true)
+    #expect(detail.artifacts.first(where: { $0.kind == .output })?.text == r.text)
+    #expect(!detail.title.contains("可以讲话"))
+    #expect(stages.merging(.init(polishOutput: "下一版")).partialPolishText == nil)
+}
+
+@Test func doubaoAmbiguousIndependentRevisionsKeepWholeInput() {
+    for (from, to) in [
+        ("现在开灯", "现在关灯"), ("会议在周三举行", "会议在周五举行"),
+        ("允许查看", "允许删除"), ("明天出发", "明天，出发"),
+        ("先审查", "先审查通过"), ("不要删除历史录音", "不要删除，历史录音")
+    ] {
+        let result = DoubaoPolishSafety.preservingIndependentSpelling(
+            original: "他讲话，\(from)。", rewritten: "他可以讲话，\(to)。")
+        #expect(result == nil)
+    }
 }

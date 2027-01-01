@@ -135,13 +135,15 @@ struct RecoveryHistoryPreview: Sendable, Equatable, Identifiable {
                 || (record.outcome == "error" && record.attempts?.last?.stages.asrText == nil) ? "部分转写 · " : "") + collapsedPreview(text)
         case .polish:
             let protected = record.attempts?.last?.stages.polishProtectionReason != nil
-            let accepted = protected ? (record.attempts?.last?.stages.finalText ?? record.attempts?.last?.stages.polishInput) : record.polishText
+            let stages = record.attempts?.last?.stages
+            let accepted = protected ? (stages?.finalText ?? stages?.selectedPolishText) : record.polishText
+            let protectionLabel = stages?.partialPolishText == nil ? "已保留原文 · " : "已局部修订 · "
             guard let text = accepted?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
                 return nil
             }
             copyText = text
             copyKind = .text
-            displayText = (protected ? "已保留原文 · " : (record.outcome == "error" || record.attempts?.last?.stages.partialAudio == true ? "部分整理 · " : "")) + collapsedPreview(text)
+            displayText = (protected ? protectionLabel : (record.outcome == "error" || record.attempts?.last?.stages.partialAudio == true ? "部分整理 · " : "")) + collapsedPreview(text)
         }
 
         return RecoveryHistoryPreview(
@@ -628,7 +630,9 @@ final class RecoveryStore: RecoveryRecording, @unchecked Sendable {
             partialAudio: object["partialAudio"] as? Bool,
             asrPartialText: object["asrPartialText"] as? String,
             asrSessions: nil,
-            polishProtectionReason: object["polishProtectionReason"] as? String
+            polishProtectionReason: object["polishProtectionReason"] as? String,
+            partialPolishText: object["partialPolishText"] as? String,
+            explicitNoRewrite: object["explicitNoRewrite"] as? Bool
         )
     }
 

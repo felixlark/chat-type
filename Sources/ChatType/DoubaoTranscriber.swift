@@ -30,6 +30,11 @@ private actor DoubaoNetworkProgress {
     private var last = ContinuousClock.now
     private(set) var expired = false
     private var idle = false
+    private(set) var sentAudioFrames = 0
+    private(set) var sessionStartedMs: Int?
+
+    func sessionStarted(at elapsedMs: Int) { sessionStartedMs = elapsedMs }
+    func frameSent() { sentAudioFrames += 1 }
 
     func advance(_ next: String) {
         guard !expired else { return }
@@ -216,6 +221,8 @@ struct DoubaoTranscriber: Transcriber {
                 let result = try await runSession(url: url, durationMs: durationMs, live: live, requestID: id, network: progress)
                 sessions[ordinal].phase = "SessionFinished"
                 sessions[ordinal].elapsedMs = elapsed(sessionStart)
+                sessions[ordinal].sentAudioFrames = await progress.sentAudioFrames
+                sessions[ordinal].sessionStartedMs = await progress.sessionStartedMs
                 sessions[ordinal].outcome = "success"
                 try DoubaoSessionAudit.observer?(sessions)
                 let m = result.metrics
@@ -228,6 +235,8 @@ struct DoubaoTranscriber: Transcriber {
             } catch {
                 sessions[ordinal].phase = await progress.phase
                 sessions[ordinal].elapsedMs = elapsed(sessionStart)
+                sessions[ordinal].sentAudioFrames = await progress.sentAudioFrames
+                sessions[ordinal].sessionStartedMs = await progress.sessionStartedMs
                 let failure = error as? DoubaoTranscriptionFailure
                 let received = failure?.underlyingError ?? error
                 sessions[ordinal].outcome = Task.isCancelled ? "cancelled" : "failed"
@@ -304,6 +313,7 @@ struct DoubaoTranscriber: Transcriber {
             try await send("StartSession", payload: JSONSerialization.data(withJSONObject: payload))
             await network.advance("SessionStarted")
             try await awaitReply("SessionStarted")
+            await network.sessionStarted(at: elapsed(start))
             await network.advance("waitingForPCM")
             let receiveTask = Task {
                 var transcript = DoubaoTranscript()
@@ -357,6 +367,7 @@ struct DoubaoTranscriber: Transcriber {
                         // handshake/recording-journal latency can be caught up.
                         await network.advance("TaskRequest")
                         try await send("TaskRequest", payload: metadata, audio: opus, frame: sentFrames == 0 ? 1 : 3)
+                        await network.frameSent()
                         uploaded += opus.count; sentFrames += 1
                     }
                     pending = next
@@ -372,6 +383,7 @@ struct DoubaoTranscriber: Transcriber {
             await network.advance("lastAudio")
             try await send("TaskRequest", payload: metadata, audio: opus, frame: sentFrames == 0 ? 1 : 9)
             let lastSendCompleted = DispatchTime.now().uptimeNanoseconds
+            await network.frameSent()
             await network.advance("waitingForPCM")
             let liveFinished = await live?.finishedAtNs
             uploaded += opus.count

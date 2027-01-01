@@ -49,8 +49,10 @@ enum StreamingEvaluationCLI {
         let attemptID = UUID()
         try header(pcmBytes: 0).write(to: growing)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: growing.path)
-        let auth = ChatGPTAuthManager()
-        if t.needsChatGPT { await auth.prewarmSession() }
+        // The two allowed evaluation routes are checked above. A Doubao-only
+        // evaluation has no reason to open the ChatGPT account store.
+        let auth = t.provider == .chatGPTManagedAuth ? ChatGPTAuthManager() : nil
+        await auth?.prewarmSession()
         let observations = Observations()
         // A detached producer keeps the actual capture clock running even while
         // the main actor persists a large first snapshot or opens the socket.
@@ -100,11 +102,16 @@ enum StreamingEvaluationCLI {
                 appName: nil, appBundleIdentifier: nil, outcome: "processing", errorMessage: stages.error,
                 snapshot: t, attemptID: attemptID, stages: stages, injectionSnapshot: config.injection))
         }
-        let pipeline = DictationPipeline(transcriber: ChatGPTTranscriber(authManager: auth, config: t,
-            usesLocalSpeechForFiles: false).selectedRoute, normalizer: TerminologyNormalizer(),
+        let transcriber: any Transcriber
+        if let auth {
+            transcriber = ChatGPTTranscriber(authManager: auth, config: t, usesLocalSpeechForFiles: false).selectedRoute
+        } else {
+            transcriber = DoubaoTranscriber()
+        }
+        let pipeline = DictationPipeline(transcriber: transcriber, normalizer: TerminologyNormalizer(),
             importedEntries: t.activeDictionaryEntries, hintTerms: t.prioritizedHintTerms,
             textPolisher: t.textPolish.isEnabled ? OpenAICompatibleTextPolisher(config: t.textPolish,
-                chatGPTAuthProvider: auth, chatGPTAuthAvailable: t.needsChatGPT && auth.authSnapshot().state == .ready) : nil,
+                chatGPTAuthProvider: auth, chatGPTAuthAvailable: auth?.authSnapshot().state == .ready) : nil,
             alignmentEnabled: t.terminologyAlignmentEnabled, correctionsEnabled: t.correctionRulesEnabled,
             audit: audit)
         var row: [String: Any] = ["mode": "paced-growing-WAV-production-live-worker-with-durable-audit",
@@ -138,6 +145,16 @@ enum StreamingEvaluationCLI {
             row["polishInput"] = result.stages?.polishInput
             row["polishProviderOutput"] = result.stages?.polishOutput
             row["polishProtectionReason"] = result.stages?.polishProtectionReason
+            if t.provider == .doubaoIME, let stages = result.stages, let selected = stages.selectedPolishText {
+                row["selectedPolishText"] = selected
+                if stages.explicitNoRewrite == true {
+                    row["polishSelection"] = "noRewrite"
+                    row["polishProviderOutput"] = ""
+                } else {
+                    row["polishSelection"] = stages.partialPolishText != nil ? "partial"
+                        : (stages.polishProtectionReason == nil ? "provider" : "original")
+                }
+            }
         } catch {
             row["status"] = "failed"; row["error"] = error.localizedDescription
             row["stopToFailureMs"] = ProcessingTiming.milliseconds(since: stopTick)
