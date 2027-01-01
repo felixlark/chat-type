@@ -138,7 +138,7 @@ struct DoubaoTranscript: Sendable {
     var finalText: String { order.compactMap { segments[$0].flatMap { $0.final ? $0.text : nil } }.joined() }
     var complete: Bool { !order.isEmpty && order.allSatisfy { segments[$0]?.final == true } }
 
-    mutating func consume(_ data: Data) throws {
+    mutating func consume(_ data: Data, audioFrameCount: Int? = nil) throws {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw DoubaoError.malformedMessage
         }
@@ -168,6 +168,11 @@ struct DoubaoTranscript: Sendable {
             // the entire first observation. Never seal or publish that tail.
             let start = (result["start_time"] as? NSNumber)?.doubleValue
             let end = (result["end_time"] as? NSNumber)?.doubleValue
+            // If early captions never arrived, even a shifted tail may still
+            // overlap the first observation. It cannot outlast the wire audio.
+            if final, let end, let audioFrameCount, end > Double(audioFrameCount) / 50 {
+                throw DoubaoError.incomplete("识别（终稿时间超出已发送音频）")
+            }
             if let firstEnd = segments[key]?.firstEnd, let start, start >= firstEnd {
                 throw DoubaoError.incomplete("识别（同段时间偏移，缺少前文）")
             }

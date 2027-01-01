@@ -394,6 +394,27 @@ private final class TestDoubaoSocket: DoubaoSocket, @unchecked Sendable {
     #expect(try Data(contentsOf: path) == wav)
 }
 
+@Test func doubaoLateFirstPreviewCannotHideAnImpossibleFinalTimestamp() async throws {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+    defer { try? FileManager.default.removeItem(at: path) }
+    try doubaoTestWAV().write(to: path)
+    let socket = TestDoubaoSocket()
+    // Scaled to four 20ms frames. The spans overlap, but the tail
+    // claims to extend well beyond the end of the transmitted stream.
+    socket.resultsBeforeFinish = try [
+        timedResult("保留原预览", start: 0, end: 0.079, final: false),
+        timedResult("尾", start: 0.078, end: 0.158, final: true)
+    ]
+    do {
+        _ = try await DoubaoTranscriber(keyProvider: { "test-only" }, socketFactory: { _ in socket })
+            .transcribe(RecordedAudio(fileURL: path, durationMs: 80))
+        Issue.record("A final beyond the transmitted audio cannot succeed")
+    } catch let failure as DoubaoTranscriptionFailure {
+        #expect(failure.partialText == "保留原预览")
+        #expect(failure.sessions?.count == 1)
+    }
+}
+
 @Test func doubaoShiftedInterimKeepsPartialWithoutAutomaticReplay() async throws {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
     defer { try? FileManager.default.removeItem(at: path) }

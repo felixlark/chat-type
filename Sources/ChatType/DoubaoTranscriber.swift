@@ -329,7 +329,11 @@ struct DoubaoTranscriber: Transcriber {
                         let reply = try DoubaoReply(await socket.receive())
                         if let result = reply.result {
                             let confirmed = transcript.finalSegmentCount
-                            try transcript.consume(result)
+                            // A VAD can arrive while one 20 ms send is in flight.
+                            // After requesting FinishSession the count is exact.
+                            let inFlight = await progress.finishRequested ? 0 : 1
+                            let frames = await network.sentAudioFrames + inFlight
+                            try transcript.consume(result, audioFrameCount: frames)
                             if transcript.finalSegmentCount > confirmed { await network.advancedFinalSegment() }
                             await progress.update(transcript.text)
                             if let live { await live.update(transcript.text) }
