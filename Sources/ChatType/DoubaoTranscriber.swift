@@ -367,17 +367,19 @@ struct DoubaoTranscriber: Transcriber {
                 }
                 let next = try fileReader?.next() ?? growingReader?.next(final: final)
                 if let next {
+                    // Send the held frame, then any gap before the next one.
+                    // The last real frame stays pending for the terminal flag.
+                    let padding = boundary.paddingBefore(next)
                     if let pending {
-                        let padding = boundary.paddingBefore(pending)
                         for frame in 0...padding {
-                            let opus = try encoder.encode(frame == padding ? pending : silence)
+                            let opus = try encoder.encode(frame == 0 ? pending : silence)
                             let metadata = try JSONSerialization.data(withJSONObject: ["extra": [:], "timestamp_ms": sentFrames * 20] as [String: Any])
                             // Capture already supplies the media clock. Await the
                             // socket's backpressure, but drain available frames so
                             // handshake/recording-journal latency can be caught up.
                             await network.advance("TaskRequest")
                             try await send("TaskRequest", payload: metadata, audio: opus, frame: sentFrames == 0 ? 1 : 3)
-                            await network.frameSent(padding: frame < padding)
+                            await network.frameSent(padding: frame != 0)
                             uploaded += opus.count; sentFrames += 1
                         }
                     }

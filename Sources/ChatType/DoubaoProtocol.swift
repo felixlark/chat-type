@@ -163,7 +163,6 @@ struct DoubaoTranscript: Sendable {
                     throw DoubaoError.incomplete("分段识别（缺少分段标识）")
                 }
             }
-            if let old = segments[key], old.final && !final { continue }
             // A long utterance can return a tail with the original index and
             // a new time origin. It can overlap the *latest* preview but miss
             // the entire first observation. Never seal or publish that tail.
@@ -172,6 +171,7 @@ struct DoubaoTranscript: Sendable {
             if let firstEnd = segments[key]?.firstEnd, let start, start >= firstEnd {
                 throw DoubaoError.incomplete("识别（同段时间偏移，缺少前文）")
             }
+            if let old = segments[key], old.final && !final { continue }
             var firstEnd = segments[key]?.firstEnd
             if firstEnd == nil, let start, let end, start >= 0, end > start { firstEnd = end }
             if final, segments[key]?.final != true { finalSegmentCount += 1 }

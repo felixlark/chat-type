@@ -94,6 +94,17 @@ private func timedResult(_ text: String, index: Int = 0, start: Double, end: Dou
     #expect(transcript.text == "前文和后文")
 }
 
+@Test func shiftedInterimAfterFinalIsNotAnOrdinaryLatePreview() throws {
+    var transcript = DoubaoTranscript()
+    try transcript.consume(timedResult("第一段", start: 0.32, end: 1.659, final: true))
+    try transcript.consume(timedResult("迟到的预览", start: 0.32, end: 1.5, final: false))
+    #expect(transcript.text == "第一段")
+    #expect(throws: DoubaoError.self) {
+        try transcript.consume(timedResult("另一段", start: 32.102, end: 64.519, final: false))
+    }
+    #expect(transcript.text == "第一段")
+}
+
 @Test func shorterCorrectionAndSeparateRepeatedSpeechAreValid() throws {
     var transcript = DoubaoTranscript()
     try transcript.consume(timedResult("百分之四", start: 0.29, end: 2.919, final: false))
@@ -369,7 +380,7 @@ private final class TestDoubaoSocket: DoubaoSocket, @unchecked Sendable {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
     defer { try? FileManager.default.removeItem(at: path) }
     var wav = doubaoTestWAV(samples: 800 * 320)
-    let start = 44 + 750 * 640
+    let start = 44 + 777 * 640 // speech resumes on the very last frame
     wav.replaceSubrange(start..<(start + 22 * 640), with: Data(count: 22 * 640))
     try wav.write(to: path)
     let socket = TestDoubaoSocket()
