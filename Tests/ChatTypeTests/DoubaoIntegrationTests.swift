@@ -185,6 +185,8 @@ private final class TestDoubaoSocket: DoubaoSocket, @unchecked Sendable {
     private var sent: [String] = []
     private var closed = false
     var holdCompletion = false
+    var onAbortDiscovery = false
+    var repeatedAfterFinish: Data?
     var rejectDuringAudio = false
     var networkFailureDuringAudio = false
     var discoveryFailure = false
@@ -193,9 +195,9 @@ private final class TestDoubaoSocket: DoubaoSocket, @unchecked Sendable {
     private var receiveFailure: (any Error)?
     private var startPayload: Data?
     private let onSend: (@Sendable (String) -> Void)?
-    init(onSend: (@Sendable (String) -> Void)? = nil) {
+    init(waitForTask: Bool = false, onSend: (@Sendable (String) -> Void)? = nil) {
         self.onSend = onSend
-        queue = [Self.reply("TaskStarted"), Self.reply("SessionStarted")]
+        queue = waitForTask ? [] : [Self.reply("TaskStarted"), Self.reply("SessionStarted")]
     }
     static func reply(_ kind: String, result: Data? = nil) -> Data {
         var data = DoubaoProtobuf.text(4, kind) + DoubaoProtobuf.varint(5 << 3) + DoubaoProtobuf.varint(20_000_000)
@@ -241,13 +243,20 @@ private final class TestDoubaoSocket: DoubaoSocket, @unchecked Sendable {
             let failure = DoubaoProtobuf.text(4, "SessionFailed") + DoubaoProtobuf.varint(5 << 3) + DoubaoProtobuf.varint(40_200_011)
             enqueue(failure)
         }
-        if name == "FinishSession", !holdCompletion {
+        if name == "FinishSession", let repeatedAfterFinish {
+            enqueue(repeatedAfterFinish)
+        } else if name == "FinishSession", !holdCompletion {
             enqueue(Self.reply("", result: try doubaoJSON(["results": [["index": 0, "text": "完整识别。", "is_interim": false, "is_vad_finished": true]]])))
             enqueue(Self.reply("SessionFinished"))
         }
     }
     func receive() async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
+        if let repeatedAfterFinish, methods.contains("FinishSession") {
+            try await Task.sleep(for: .milliseconds(10))
+            if wasClosed { throw URLError(.cancelled) }
+            return repeatedAfterFinish
+        }
+        return try await withCheckedThrowingContinuation { continuation in
             var failure: (any Error)?
             let next = lock.withLock { () -> (Data?, Bool) in
                 if let error = receiveFailure { receiveFailure = nil; failure = error; return (nil, false) }
@@ -259,6 +268,13 @@ private final class TestDoubaoSocket: DoubaoSocket, @unchecked Sendable {
             else if let data = next.0 { continuation.resume(returning: data) }
             else if next.1 { continuation.resume(throwing: URLError(.cancelled)) }
         }
+    }
+    func abort() {
+        if onAbortDiscovery {
+            enqueue(DoubaoProtobuf.text(4, "SessionFailed") + DoubaoProtobuf.varint(5 << 3)
+                + DoubaoProtobuf.varint(50_700_000) + DoubaoProtobuf.text(6, "read backend response: rpc error: code = 2 desc = service discovery failure"))
+        }
+        close()
     }
     func close() {
         let waiter = lock.withLock { closed = true; let value = self.waiter; self.waiter = nil; return value }
@@ -587,7 +603,7 @@ private struct SafetyTestASR: Transcriber {
 }
 
 @Test func doubaoEvaluationReportsOnlyChangedCaptionsAndSeparatesStop() async throws {
-    let state = DoubaoLiveState(recordPreviewChanges: true)
+    let state = DoubaoLiveState(boundary: DoubaoPreviewBoundary())
     for s in ["", "去", "去", "去北京", "去北海", "去北", "", "新稿"] {
         await state.update(s)
     }
@@ -615,4 +631,146 @@ private struct SafetyTestASR: Transcriber {
     #expect(await state.firstTextAtNs != nil)
     #expect(await state.preview == "第二版")
     #expect(await state.previewChanges == nil)
+}
+
+@Test func doubaoOrganizerDoesNotAddModalityToDictation() async throws {
+    let spoken = "手表相当于一部讲话的智能手机。"
+    let rewritten = "手表相当于一部可以讲话的智能手机。"
+    let organizer = DoubaoTextOrganizer(loader: { request in
+        let completed = try doubaoJSON(["content": rewritten])
+        return (Data("event:scene.completed\ndata:".utf8) + completed + Data("\n\nevent:done\ndata:[DONE]\n\n".utf8),
+                HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    })
+    let r = try await organizer.polish(text: spoken, terminologyEntries: [], hintTerms: [])
+    #expect(r.text == spoken)
+    #expect(r.providerText == rewritten)
+    #expect(!r.applied && r.protectionReason != nil)
+    #expect(DoubaoPolishSafety.protectionReason(original: "可以导出文件", rewritten: "可以导出文件。") == nil)
+    #expect(DoubaoPolishSafety.protectionReason(original: "同比涨幅达到百分之四", rewritten: "同比涨幅达到 4%。") == nil)
+    #expect(DoubaoPolishSafety.protectionReason(original: "可以看不可发", rewritten: "可以看，也可以发。") != nil)
+}
+
+@Test(.timeLimit(.minutes(1))) func doubaoSilentFinishRetainsAudioAndDoesNotSpendDiscoveryRetry() async throws {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+    defer { try? FileManager.default.removeItem(at: path) }
+    try doubaoTestWAV().write(to: path)
+    let first = TestDoubaoSocket()
+    first.discoveryFailure = true
+    let silent = TestDoubaoSocket()
+    silent.holdCompletion = true
+    let sequence = RecoverySocketSequence([first, silent, TestDoubaoSocket()])
+    let service = DoubaoTranscriber(keyProvider: { "test-only" }, socketFactory: { _ in sequence.make() },
+                                     networkIdleInterval: .milliseconds(150))
+    do {
+        _ = try await service.transcribe(RecordedAudio(fileURL: path, durationMs: 80))
+        Issue.record("Missing SessionFinished cannot produce an injectable result")
+    } catch let failure as DoubaoTranscriptionFailure {
+        #expect(failure.underlyingError as? DoubaoError == .stalled("SessionFinished"))
+        #expect(failure.sessions?.first?.code == 50_700_000)
+        #expect(failure.sessions?.last?.phase == "SessionFinished")
+        #expect(failure.sessions?.last?.reason == "network idle timeout")
+        #expect(failure.sessions?.last?.code == nil)
+        #expect(failure.sessions?.last?.elapsedMs != nil)
+        #expect(failure.partialText.isEmpty)
+    }
+    #expect(sequence.created == 2 && silent.wasClosed)
+    #expect(try Data(contentsOf: path) == doubaoTestWAV())
+    let manual = DoubaoTranscriber(keyProvider: { "test-only" }, socketFactory: { _ in sequence.make() },
+                                    maximumSessionAttempts: 1)
+    let recovered = try await manual.transcribe(RecordedAudio(fileURL: path, durationMs: 80))
+    #expect(recovered.text == "完整识别。")
+    #expect(sequence.created == 3)
+}
+
+@Test(.timeLimit(.minutes(1))) func doubaoCaptureCanOutlastNetworkIdleInterval() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try doubaoTestWAV().write(to: url)
+    let state = DoubaoLiveState()
+    let (events, signal) = AsyncStream<Bool>.makeStream()
+    let socket = TestDoubaoSocket(onSend: { if $0 == "TaskRequest" { signal.yield(true) } })
+    let task = Task {
+        defer { signal.finish() }
+        return try await DoubaoTranscriber(keyProvider: { "test-only" }, socketFactory: { _ in socket },
+                                            networkIdleInterval: .milliseconds(150))
+            .run(url: url, durationMs: 0, live: state)
+    }
+    defer { task.cancel() }
+    var it = events.makeAsyncIterator()
+    try #require(await it.next() == true)
+    try await Task.sleep(for: .milliseconds(380))
+    #expect(!socket.wasClosed)
+    await state.finish(RecordedAudio(fileURL: url, durationMs: 80))
+    let result = try await task.value
+    #expect(result.text == "完整识别。")
+    #expect(result.metrics.protocolSessions?.last?.phase == "SessionFinished")
+}
+
+@Test(.timeLimit(.minutes(1))) func doubaoDeadlineWinsAgainstQueuedDiscoveryWithoutReplaying() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try doubaoTestWAV().write(to: url)
+    let stalled = TestDoubaoSocket(waitForTask: true)
+    stalled.onAbortDiscovery = true
+    let sequence = RecoverySocketSequence([stalled, TestDoubaoSocket()])
+    do {
+        _ = try await DoubaoTranscriber(keyProvider: { "test-only" }, socketFactory: { _ in sequence.make() },
+                                         networkIdleInterval: .milliseconds(150)).run(url: url, durationMs: 80)
+        Issue.record("An expired session must not reconnect")
+    } catch let failure as DoubaoTranscriptionFailure {
+        #expect(failure.underlyingError as? DoubaoError == .stalled("TaskStarted"))
+        #expect(failure.sessions?.first?.code == 50_700_000)
+        #expect(failure.sessions?.first?.reason == "network idle timeout")
+        #expect(sequence.created == 1)
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) func doubaoRepeatedResultsCannotExtendSessionForever() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try doubaoTestWAV().write(to: url)
+    for repeated in ["", "已经收到"] {
+        let socket = TestDoubaoSocket()
+        let item: [String: Any] = ["index": 0, "text": repeated, "is_interim": false, "is_vad_finished": true]
+        socket.repeatedAfterFinish = TestDoubaoSocket.reply("", result: try doubaoJSON(["results": repeated.isEmpty ? [] : [item]]))
+        do {
+            _ = try await DoubaoTranscriber(keyProvider: { "test-only" }, socketFactory: { _ in socket },
+                                             networkIdleInterval: .milliseconds(150)).run(url: url, durationMs: 80)
+            Issue.record("Duplicated output is not a finish acknowledgement")
+        } catch let failure as DoubaoTranscriptionFailure {
+            #expect(failure.underlyingError as? DoubaoError == .stalled("SessionFinished"))
+            #expect(failure.partialText == repeated)
+            #expect(socket.wasClosed)
+        }
+    }
+}
+
+@Test func doubaoNegationAndPermissionCannotMoveBetweenActions() {
+    for (original, rewrite) in [("不可以删除文件", "可以删除文件"), ("不允许对外发送", "允许对外发送"),
+                                 ("可以查看，不能删除", "查看，可以删除"), ("可以查看，保留原稿", "查看，可以保留原稿"),
+                                 ("可以直接查看，不能直接删除。", "可以直接删除，不能直接查看。"),
+                                 ("可以直接删除副本，禁止删除原件。", "可以直接删除原件，禁止删除副本。"),
+                                 ("甲可以读取，乙不能读取。", "乙可以读取，甲不能读取。")] {
+        #expect(DoubaoPolishSafety.protectionReason(original: original, rewritten: rewrite) != nil)
+    }
+}
+
+@Test func doubaoStopCaptionIsFrozenAcrossLateRevisions() async throws {
+    let boundary = DoubaoPreviewBoundary()
+    let state = DoubaoLiveState(boundary: boundary)
+    await state.update("去北京")
+    await state.update("去北海")
+    let (stop, finalPreview) = boundary.stop()
+    await state.update("去北京")
+    await state.update("去北海")
+    let snapshot = try #require(finalPreview)
+    #expect(snapshot == "去北海")
+    let changes = try #require(await state.previewChanges)
+    #expect(changes.filter { $0.tick < stop }.count == 2)
+    #expect(StreamingEvaluationCLI.captionEdits(snapshot, "去北海") == 0)
+    #expect(StreamingEvaluationCLI.captionEdits(snapshot, "去北京。") == 2)
+    #expect(StreamingEvaluationCLI.captionEdits("甲乙丙", "甲丙") == 1)
+    #expect(StreamingEvaluationCLI.captionEdits("", "好") == 1)
+    #expect(StreamingEvaluationCLI.captionEdits("好", "") == 1)
+    #expect(boundary.stop().1 == nil)
 }

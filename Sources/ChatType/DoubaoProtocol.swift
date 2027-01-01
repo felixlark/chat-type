@@ -5,6 +5,7 @@ enum DoubaoError: LocalizedError, Sendable, Equatable {
     case incomplete(String)
     case rejected(Int)
     case serviceDiscoveryFailure
+    case stalled(String)
     case http(Int)
     case credentials
     case codec
@@ -17,6 +18,7 @@ enum DoubaoError: LocalizedError, Sendable, Equatable {
         case .malformedMessage: return "豆包返回了无法解析的协议消息；录音仍保留。"
         case .incomplete(let stage): return "豆包\(stage)未完整结束；录音和已取得的文字仍保留，可重试。"
         case .rejected(let code): return "豆包拒绝请求（\(code)）；录音保留，未切换服务。可稍后重试，或在设置中更新豆包配置。"
+        case .stalled(let phase): return "豆包识别等待超时（\(phase)），已保留原声，可手动重试。"
         case .serviceDiscoveryFailure: return "豆包识别服务暂时不可用（50700000：服务发现失败）；原声保留，未更换凭据或服务。"
         case .http(let code): return "豆包服务返回 HTTP \(code)；未切换服务。"
         case .credentials: return "未能取得豆包识别配置；请在设置中更新配置后重试。"
@@ -126,6 +128,7 @@ struct DoubaoReply: Sendable {
 struct DoubaoTranscript: Sendable {
     struct Segment: Sendable { var text: String; var final: Bool }
     private var order: [String] = []
+    private(set) var finalSegmentCount = 0
     private var segments: [String: Segment] = [:]
     var text: String { order.compactMap { segments[$0]?.text }.joined() }
     var finalText: String { order.compactMap { segments[$0].flatMap { $0.final ? $0.text : nil } }.joined() }
@@ -157,6 +160,7 @@ struct DoubaoTranscript: Sendable {
                 }
             }
             if let old = segments[key], old.final && !final { continue }
+            if final, segments[key]?.final != true { finalSegmentCount += 1 }
             if segments[key] == nil { order.append(key) }
             segments[key] = Segment(text: text, final: final)
         }

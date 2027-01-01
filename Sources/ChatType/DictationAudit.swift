@@ -5,6 +5,8 @@ struct DoubaoSessionAttempt: Codable, Sendable, Equatable {
     var outcome: String
     var code: Int? = nil
     var reason: String? = nil
+    var phase: String? = nil
+    var elapsedMs: Int? = nil
 }
 
 enum DoubaoSessionAudit {

@@ -54,6 +54,7 @@ enum StreamingEvaluationCLI {
         let observations = Observations()
         // A detached producer keeps the actual capture clock running even while
         // the main actor persists a large first snapshot or opens the socket.
+        let boundary = t.provider == .doubaoIME ? DoubaoPreviewBoundary() : nil
         let captureTick = ProcessingTiming.now()
         let began = ContinuousClock().now
         let capturePCM = pcm
@@ -68,10 +69,10 @@ enum StreamingEvaluationCLI {
                 try await clock.sleep(until: began.advanced(by: .nanoseconds(Int64(end) * 1_000_000_000 / 32_000)))
                 try handle.write(contentsOf: capturePCM[offset..<end]); offset = end
             }
-            let stop = ProcessingTiming.now()
+            let (stop, caption) = boundary?.stop() ?? (ProcessingTiming.now(), nil)
             try handle.seek(toOffset: 0); try handle.write(contentsOf: header(pcmBytes: capturePCM.count))
             try handle.synchronize()
-            return (stop, ProcessingTiming.milliseconds(since: stop))
+            return (stop, ProcessingTiming.milliseconds(since: stop), caption)
         }
         defer { capture.cancel() }
         try recovery.record(RecoveryRecordInput(timestamp: Date(), sourceAudioURL: growing,
@@ -83,9 +84,9 @@ enum StreamingEvaluationCLI {
             try recovery.recordASRSessions(audioURL: growing, attemptID: attemptID, sessions: sessions)
         }
         let live = t.provider == .doubaoIME ? DoubaoLiveRecognition(
-            url: growing, recordPreviewChanges: true, sessionAudit: sessionAudit) : nil
+            url: growing, boundary: boundary, sessionAudit: sessionAudit) : nil
         defer { live?.cancel() }
-        let (stopTick, sealMs) = try await capture.value
+        let (stopTick, sealMs, lastCaption) = try await capture.value
         var audio = RecordedAudio(fileURL: growing, durationMs: pcm.count * 1000 / 32_000)
         try recovery.finishRecording(audio, outcome: "recorded")
         if let live { audio.cloudTranscript = live.finish(audio) }
@@ -154,6 +155,16 @@ enum StreamingEvaluationCLI {
         if let live, let changes = await live.state.previewChanges {
             row["previewChanges"] = previewRows(changes, start: captureTick, stop: stopTick)
         }
+        if let lastCaption, !lastCaption.isEmpty {
+            row["captionCharactersAtStop"] = lastCaption.count
+            for (key, name) in [("rawText", "ASR"), ("finalText", "Final")] {
+                if let text = row[key] as? String {
+                    let distance = captionEdits(lastCaption, text)
+                    row["captionTo" + name + "Edits"] = distance
+                    row["captionTo" + name + "EditRatio"] = Double(distance) / Double(max(lastCaption.count, text.count))
+                }
+            }
+        }
         if let live, let tick = await live.state.firstTextAtNs {
             row["firstPreviewMs"] = Double(tick - captureTick) / 1_000_000
             row["previewDuringCapture"] = tick < stopTick
@@ -180,6 +191,25 @@ enum StreamingEvaluationCLI {
     }
 
     private static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+    // Outside the timed path. Compare graphemes directly, including punctuation.
+    static func captionEdits(_ before: String, _ after: String) -> Int {
+        let common = zip(before, after).lazy.prefix(while: { $0 == $1 }).count
+        let a = before.dropFirst(common), b = after.dropFirst(common)
+        let suffix = zip(a.reversed(), b.reversed()).lazy.prefix(while: { $0 == $1 }).count
+        let target = Array(b.dropLast(suffix))
+        var row = Array(0...target.count)
+        for source in a.dropLast(suffix) {
+            var diagonal = row[0]
+            row[0] += 1
+            for j in target.indices {
+                let old = row[j + 1]
+                row[j + 1] = min(old + 1, row[j] + 1, diagonal + (source == target[j] ? 0 : 1))
+                diagonal = old
+            }
+        }
+        return row[target.count]
+    }
+
     static func header(pcmBytes: Int) -> Data {
         var data = Data("RIFF".utf8)
         func append<T: FixedWidthInteger>(_ value: T) { var v = value.littleEndian; withUnsafeBytes(of: &v) { data.append(contentsOf: $0) } }

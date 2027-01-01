@@ -15,6 +15,48 @@ protocol DoubaoSocket: Sendable {
     func send(_ data: Data) async throws
     func receive() async throws -> Data
     func close()
+    func abort()
+}
+
+extension DoubaoSocket {
+    func abort() { close() }
+}
+
+/// URLSession's HTTP timeout does not give us a completion deadline for an
+/// upgraded socket. Reuse the session's request idle interval for outstanding
+/// network work only. No total recording limit and no replay on expiry.
+private actor DoubaoNetworkProgress {
+    private(set) var phase = "configuration"
+    private var last = ContinuousClock.now
+    private(set) var expired = false
+    private var idle = false
+
+    func advance(_ next: String) {
+        guard !expired else { return }
+        phase = next
+        idle = next == "waitingForPCM"
+        last = .now
+    }
+
+    func advancedFinalSegment() {
+        if phase == "SessionFinished", !expired { last = .now }
+    }
+
+    func monitor(_ socket: any DoubaoSocket, interval: Duration) async {
+        guard interval > .zero else { return }
+        while !Task.isCancelled {
+            let deadline = last.advanced(by: interval)
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            if idle { last = .now; continue }
+            if last.advanced(by: interval) <= .now {
+                expired = true
+                socket.abort()
+                return
+            }
+        }
+    }
 }
 
 final class DoubaoURLSocket: DoubaoSocket, @unchecked Sendable {
@@ -38,6 +80,28 @@ final class DoubaoURLSocket: DoubaoSocket, @unchecked Sendable {
         } onCancel: { self.close() }
     }
     func close() { task.cancel(with: .goingAway, reason: nil) }
+    func abort() { task.cancel() }
+}
+
+/// Evaluation only. Serialize the last caption and the PCM boundary on one
+/// clock, even if the producer seals the WAV before the live worker catches up.
+final class DoubaoPreviewBoundary: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    private var latest: String?
+    func update(_ preview: String) -> UInt64 {
+        lock.withLock {
+            if !stopped { latest = preview }
+            return DispatchTime.now().uptimeNanoseconds
+        }
+    }
+    func stop() -> (UInt64, String?) {
+        lock.withLock {
+            stopped = true
+            defer { latest = nil }
+            return (DispatchTime.now().uptimeNanoseconds, latest)
+        }
+    }
 }
 
 actor DoubaoLiveState {
@@ -50,8 +114,10 @@ actor DoubaoLiveState {
     }
     private(set) var previewChanges: [PreviewChange]?
 
-    init(recordPreviewChanges: Bool = false) {
-        previewChanges = recordPreviewChanges ? [] : nil
+    private let boundary: DoubaoPreviewBoundary?
+    init(boundary: DoubaoPreviewBoundary? = nil) {
+        self.boundary = boundary
+        previewChanges = boundary == nil ? nil : []
     }
 
     private(set) var finished: RecordedAudio?
@@ -65,8 +131,8 @@ actor DoubaoLiveState {
         finished = audio
     }
     func update(_ text: String) {
-        if previewChanges != nil, text != preview {
-            let tick = DispatchTime.now().uptimeNanoseconds
+        if let boundary, text != preview {
+            let tick = boundary.update(text)
             if firstTextAtNs == nil, !text.isEmpty { firstTextAtNs = tick }
             let shared = zip(preview, text).prefix(while: { $0.0 == $0.1 }).count
             previewChanges?.append(.init(tick: tick, length: text.count,
@@ -87,9 +153,9 @@ actor DoubaoLiveState {
 final class DoubaoLiveRecognition {
     let state: DoubaoLiveState
     private let task: Task<TranscriptionResult, Error>
-    init(url: URL, recordPreviewChanges: Bool = false,
+    init(url: URL, boundary: DoubaoPreviewBoundary? = nil,
          sessionAudit: (@Sendable ([DoubaoSessionAttempt]) throws -> Void)? = nil) {
-        let state = DoubaoLiveState(recordPreviewChanges: recordPreviewChanges)
+        let state = DoubaoLiveState(boundary: boundary)
         self.state = state
         task = Task.detached {
             do {
@@ -118,6 +184,7 @@ struct DoubaoTranscriber: Transcriber {
     // Existing product budget: initial automatic work has three attempts;
     // explicit manual Retry passes one through SelectedRouteTranscriber.
     var maximumSessionAttempts = 3
+    var networkIdleInterval: Duration = .seconds(DoubaoHTTP.session.configuration.timeoutIntervalForRequest)
 
     func transcribe(_ audio: RecordedAudio) async throws -> TranscriptionResult {
         if let live = audio.cloudTranscript {
@@ -143,8 +210,12 @@ struct DoubaoTranscriber: Transcriber {
             let id = UUID().uuidString.lowercased()
             sessions.append(.init(requestID: id, outcome: "started"))
             try DoubaoSessionAudit.observer?(sessions)
+            let progress = DoubaoNetworkProgress()
+            let sessionStart = DispatchTime.now().uptimeNanoseconds
             do {
-                let result = try await runSession(url: url, durationMs: durationMs, live: live, requestID: id)
+                let result = try await runSession(url: url, durationMs: durationMs, live: live, requestID: id, network: progress)
+                sessions[ordinal].phase = "SessionFinished"
+                sessions[ordinal].elapsedMs = elapsed(sessionStart)
                 sessions[ordinal].outcome = "success"
                 try DoubaoSessionAudit.observer?(sessions)
                 let m = result.metrics
@@ -155,17 +226,29 @@ struct DoubaoTranscriber: Transcriber {
                     protocolRequestID: id, protocolSessions: sessions,
                     liveFinishToLastSendMs: m.liveFinishToLastSendMs, sessionFinishWaitMs: m.sessionFinishWaitMs))
             } catch {
+                sessions[ordinal].phase = await progress.phase
+                sessions[ordinal].elapsedMs = elapsed(sessionStart)
                 let failure = error as? DoubaoTranscriptionFailure
-                let underlying = failure?.underlyingError ?? error
+                let received = failure?.underlyingError ?? error
                 sessions[ordinal].outcome = Task.isCancelled ? "cancelled" : "failed"
-                if let e = underlying as? DoubaoError {
+                if let e = received as? DoubaoError {
                     switch e {
                     case .serviceDiscoveryFailure:
                         sessions[ordinal].code = 50_700_000
                         sessions[ordinal].reason = "service discovery failure"
+                    case .stalled: sessions[ordinal].reason = "network idle timeout"
                     case .rejected(let code): sessions[ordinal].code = code
                     default: break
                     }
+                }
+                // Preserve a concurrent server code, but once the deadline fired
+                // only user cancellation can supersede timeout. Never replay it.
+                let underlying: any Error
+                if await progress.expired {
+                    sessions[ordinal].reason = "network idle timeout"
+                    underlying = DoubaoError.stalled(await progress.phase)
+                } else {
+                    underlying = received
                 }
                 try DoubaoSessionAudit.observer?(sessions)
                 try Task.checkCancellation()
@@ -180,7 +263,8 @@ struct DoubaoTranscriber: Transcriber {
         throw DoubaoError.incomplete("识别")
     }
 
-    private func runSession(url: URL, durationMs: Int, live: DoubaoLiveState?, requestID: String) async throws -> TranscriptionResult {
+    private func runSession(url: URL, durationMs: Int, live: DoubaoLiveState?, requestID: String,
+                            network: DoubaoNetworkProgress) async throws -> TranscriptionResult {
         let start = DispatchTime.now().uptimeNanoseconds
         let token = try await keyProvider()
         let authMs = elapsed(start)
@@ -188,6 +272,9 @@ struct DoubaoTranscriber: Transcriber {
         let did = String(UInt64.random(in: 10_000_000_000_000_000..<99_999_999_999_999_999))
         let socket = socketFactory(did)
         defer { socket.close() }
+        await network.advance("StartTask")
+        let monitor = Task { await network.monitor(socket, interval: networkIdleInterval) }
+        defer { monitor.cancel() }
         let progress = DoubaoLiveState()
         do { return try await withTaskCancellationHandler {
             let id = requestID
@@ -205,7 +292,9 @@ struct DoubaoTranscriber: Transcriber {
                 }
             }
             try await send("StartTask")
+            await network.advance("TaskStarted")
             try await awaitReply("TaskStarted")
+            await network.advance("StartSession")
             let payload: [String: Any] = [
                 "audio_info": ["channel": 1, "format": "speech_opus", "sample_rate": 16000],
                 "enable_punctuation": true, "enable_speech_rejection": false,
@@ -213,7 +302,9 @@ struct DoubaoTranscriber: Transcriber {
                     "enable_asr_threepass": true, "enable_asr_twopass": true, "input_mode": "shortcut_single"]
             ]
             try await send("StartSession", payload: JSONSerialization.data(withJSONObject: payload))
+            await network.advance("SessionStarted")
             try await awaitReply("SessionStarted")
+            await network.advance("waitingForPCM")
             let receiveTask = Task {
                 var transcript = DoubaoTranscript()
                 do {
@@ -221,7 +312,9 @@ struct DoubaoTranscriber: Transcriber {
                         try Task.checkCancellation()
                         let reply = try DoubaoReply(await socket.receive())
                         if let result = reply.result {
+                            let confirmed = transcript.finalSegmentCount
                             try transcript.consume(result)
+                            if transcript.finalSegmentCount > confirmed { await network.advancedFinalSegment() }
                             await progress.update(transcript.text)
                             if let live { await live.update(transcript.text) }
                         }
@@ -233,7 +326,7 @@ struct DoubaoTranscriber: Transcriber {
                     }
                 } catch {
                     await progress.receiverFailed(error)
-                    socket.close(); throw error
+                    socket.abort(); throw error
                 }
             }
             defer { receiveTask.cancel() }
@@ -262,18 +355,24 @@ struct DoubaoTranscriber: Transcriber {
                         // Capture already supplies the media clock. Await the
                         // socket's backpressure, but drain available frames so
                         // handshake/recording-journal latency can be caught up.
+                        await network.advance("TaskRequest")
                         try await send("TaskRequest", payload: metadata, audio: opus, frame: sentFrames == 0 ? 1 : 3)
                         uploaded += opus.count; sentFrames += 1
                     }
                     pending = next
                 } else if final { break }
-                else { try await Task.sleep(for: .milliseconds(20)) }
+                else {
+                    await network.advance("waitingForPCM")
+                    try await Task.sleep(for: .milliseconds(20))
+                }
             }
             guard let pending else { throw TranscriptionError.invalidAudio }
             let opus = try encoder.encode(pending)
             let metadata = try JSONSerialization.data(withJSONObject: ["extra": [:], "timestamp_ms": sentFrames * 20] as [String: Any])
+            await network.advance("lastAudio")
             try await send("TaskRequest", payload: metadata, audio: opus, frame: sentFrames == 0 ? 1 : 9)
             let lastSendCompleted = DispatchTime.now().uptimeNanoseconds
+            await network.advance("waitingForPCM")
             let liveFinished = await live?.finishedAtNs
             uploaded += opus.count
             if live != nil {
@@ -286,8 +385,12 @@ struct DoubaoTranscriber: Transcriber {
             }
             await progress.requestFinish()
             let finishStarted = DispatchTime.now().uptimeNanoseconds
+            await network.advance("FinishSession")
             try await send("FinishSession")
+            await network.advance("SessionFinished")
             let text = try await receiveTask.value
+            monitor.cancel()
+            if await network.expired { throw DoubaoError.stalled(await network.phase) }
             let finishWaitMs = elapsed(finishStarted)
             try Task.checkCancellation()
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranscriptionError.invalidResponse }
@@ -300,7 +403,7 @@ struct DoubaoTranscriber: Transcriber {
                 sessionFinishWaitMs: finishWaitMs))
             } catch {
                 let sendingError = error
-                socket.close()
+                socket.abort()
                 receiveTask.cancel()
                 // A receiver-side protocol rejection closes the transport and
                 // wakes send() with URLError.cancelled. Preserve the actual
@@ -313,9 +416,10 @@ struct DoubaoTranscriber: Transcriber {
                 }
                 throw sendingError
             }
-        } onCancel: { socket.close() }
+        } onCancel: { socket.abort() }
         } catch {
             try Task.checkCancellation()
+            monitor.cancel()
             let partial = await progress.preview
             throw DoubaoTranscriptionFailure(partialText: partial, detail: error.localizedDescription,
                 requestID: requestID, underlyingError: error)
