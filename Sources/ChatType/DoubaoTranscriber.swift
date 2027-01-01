@@ -31,10 +31,14 @@ private actor DoubaoNetworkProgress {
     private(set) var expired = false
     private var idle = false
     private(set) var sentAudioFrames = 0
+    private(set) var silencePaddingFrames = 0
     private(set) var sessionStartedMs: Int?
 
     func sessionStarted(at elapsedMs: Int) { sessionStartedMs = elapsedMs }
-    func frameSent() { sentAudioFrames += 1 }
+    func frameSent(padding: Bool = false) {
+        sentAudioFrames += 1
+        if padding { silencePaddingFrames += 1 }
+    }
 
     func advance(_ next: String) {
         guard !expired else { return }
@@ -222,6 +226,7 @@ struct DoubaoTranscriber: Transcriber {
                 sessions[ordinal].phase = "SessionFinished"
                 sessions[ordinal].elapsedMs = elapsed(sessionStart)
                 sessions[ordinal].sentAudioFrames = await progress.sentAudioFrames
+                sessions[ordinal].silencePaddingFrames = await progress.silencePaddingFrames
                 sessions[ordinal].sessionStartedMs = await progress.sessionStartedMs
                 sessions[ordinal].outcome = "success"
                 try DoubaoSessionAudit.observer?(sessions)
@@ -236,6 +241,7 @@ struct DoubaoTranscriber: Transcriber {
                 sessions[ordinal].phase = await progress.phase
                 sessions[ordinal].elapsedMs = elapsed(sessionStart)
                 sessions[ordinal].sentAudioFrames = await progress.sentAudioFrames
+                sessions[ordinal].silencePaddingFrames = await progress.silencePaddingFrames
                 sessions[ordinal].sessionStartedMs = await progress.sessionStartedMs
                 let failure = error as? DoubaoTranscriptionFailure
                 let received = failure?.underlyingError ?? error
@@ -323,7 +329,11 @@ struct DoubaoTranscriber: Transcriber {
                         let reply = try DoubaoReply(await socket.receive())
                         if let result = reply.result {
                             let confirmed = transcript.finalSegmentCount
-                            try transcript.consume(result)
+                            // A VAD can arrive while one 20 ms send is in flight.
+                            // After requesting FinishSession the count is exact.
+                            let inFlight = await progress.finishRequested ? 0 : 1
+                            let frames = await network.sentAudioFrames + inFlight
+                            try transcript.consume(result, audioFrameCount: frames)
                             if transcript.finalSegmentCount > confirmed { await network.advancedFinalSegment() }
                             await progress.update(transcript.text)
                             if let live { await live.update(transcript.text) }
@@ -347,6 +357,8 @@ struct DoubaoTranscriber: Transcriber {
             var sentFrames = 0
             var uploaded = 0
             var pending: Data?
+            var boundary = DoubaoPauseBoundary()
+            let silence = Data(count: 640)
             while true {
                 try Task.checkCancellation()
                 try await progress.checkReceiver()
@@ -359,16 +371,21 @@ struct DoubaoTranscriber: Transcriber {
                 }
                 let next = try fileReader?.next() ?? growingReader?.next(final: final)
                 if let next {
+                    // Send the held frame, then any gap before the next one.
+                    // The last real frame stays pending for the terminal flag.
+                    let padding = boundary.paddingBefore(next)
                     if let pending {
-                        let opus = try encoder.encode(pending)
-                        let metadata = try JSONSerialization.data(withJSONObject: ["extra": [:], "timestamp_ms": sentFrames * 20] as [String: Any])
-                        // Capture already supplies the media clock. Await the
-                        // socket's backpressure, but drain available frames so
-                        // handshake/recording-journal latency can be caught up.
-                        await network.advance("TaskRequest")
-                        try await send("TaskRequest", payload: metadata, audio: opus, frame: sentFrames == 0 ? 1 : 3)
-                        await network.frameSent()
-                        uploaded += opus.count; sentFrames += 1
+                        for frame in 0...padding {
+                            let opus = try encoder.encode(frame == 0 ? pending : silence)
+                            let metadata = try JSONSerialization.data(withJSONObject: ["extra": [:], "timestamp_ms": sentFrames * 20] as [String: Any])
+                            // Capture already supplies the media clock. Await the
+                            // socket's backpressure, but drain available frames so
+                            // handshake/recording-journal latency can be caught up.
+                            await network.advance("TaskRequest")
+                            try await send("TaskRequest", payload: metadata, audio: opus, frame: sentFrames == 0 ? 1 : 3)
+                            await network.frameSent(padding: frame != 0)
+                            uploaded += opus.count; sentFrames += 1
+                        }
                     }
                     pending = next
                 } else if final { break }

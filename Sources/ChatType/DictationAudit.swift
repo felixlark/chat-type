@@ -8,6 +8,7 @@ struct DoubaoSessionAttempt: Codable, Sendable, Equatable {
     var phase: String? = nil
     var elapsedMs: Int? = nil
     var sentAudioFrames: Int? = nil
+    var silencePaddingFrames: Int? = nil
     var sessionStartedMs: Int? = nil
 }
 

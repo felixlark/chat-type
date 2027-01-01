@@ -126,7 +126,11 @@ struct DoubaoReply: Sendable {
 /// replaced by late interim text. Ambiguous unindexed multi-segment replies fail
 /// explicitly instead of silently dropping earlier speech.
 struct DoubaoTranscript: Sendable {
-    struct Segment: Sendable { var text: String; var final: Bool }
+    struct Segment: Sendable {
+        let text: String
+        let final: Bool
+        let firstEnd: Double?
+    }
     private var order: [String] = []
     private(set) var finalSegmentCount = 0
     private var segments: [String: Segment] = [:]
@@ -134,7 +138,7 @@ struct DoubaoTranscript: Sendable {
     var finalText: String { order.compactMap { segments[$0].flatMap { $0.final ? $0.text : nil } }.joined() }
     var complete: Bool { !order.isEmpty && order.allSatisfy { segments[$0]?.final == true } }
 
-    mutating func consume(_ data: Data) throws {
+    mutating func consume(_ data: Data, audioFrameCount: Int? = nil) throws {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw DoubaoError.malformedMessage
         }
@@ -159,10 +163,25 @@ struct DoubaoTranscript: Sendable {
                     throw DoubaoError.incomplete("分段识别（缺少分段标识）")
                 }
             }
+            // A long utterance can return a tail with the original index and
+            // a new time origin. It can overlap the *latest* preview but miss
+            // the entire first observation. Never seal or publish that tail.
+            let start = (result["start_time"] as? NSNumber)?.doubleValue
+            let end = (result["end_time"] as? NSNumber)?.doubleValue
+            // If early captions never arrived, even a shifted tail may still
+            // overlap the first observation. It cannot outlast the wire audio.
+            if let end, let audioFrameCount, end > Double(audioFrameCount) / 50 {
+                throw DoubaoError.incomplete("识别（字幕时间超出已发送音频）")
+            }
+            if let firstEnd = segments[key]?.firstEnd, let start, start >= firstEnd {
+                throw DoubaoError.incomplete("识别（同段时间偏移，缺少前文）")
+            }
             if let old = segments[key], old.final && !final { continue }
+            var firstEnd = segments[key]?.firstEnd
+            if firstEnd == nil, let start, let end, start >= 0, end > start { firstEnd = end }
             if final, segments[key]?.final != true { finalSegmentCount += 1 }
             if segments[key] == nil { order.append(key) }
-            segments[key] = Segment(text: text, final: final)
+            segments[key] = Segment(text: text, final: final, firstEnd: firstEnd)
         }
     }
 }
