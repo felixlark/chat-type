@@ -53,6 +53,56 @@ private func doubaoJSON(_ object: Any) throws -> Data { try JSONSerialization.da
     #expect(transcript.complete)
 }
 
+@Test func doubaoGapPreservesSpeechAndOnlyExtendsAResumedPause() {
+    var boundary = DoubaoPauseBoundary()
+    let quiet = Data(count: 640)
+    let voice = Data(repeating: 23, count: 640)
+    func consume(_ input: Data, _ count: Int) -> Int {
+        var added = 0
+        for _ in 0..<count { added += boundary.paddingBefore(input) }
+        return added
+    }
+    #expect(consume(quiet, 900) == 0)
+    #expect(consume(voice, 500) == 0)
+    #expect(consume(quiet, 22) == 0)
+    #expect(consume(voice, 400) == 0)
+    #expect(consume(quiet, 6) == 0)
+    #expect(consume(voice, 1) == 0)
+    #expect(consume(quiet, 22) == 0)
+    #expect(consume(voice, 1) == 53)
+    #expect(consume(voice, 900) == 0)
+    #expect(consume(quiet, 100) == 0)
+    #expect(consume(voice, 1) == 0)
+    #expect(consume(quiet, 22) == 0)
+    #expect(consume(voice, 1) == 0)
+}
+
+private func timedResult(_ text: String, index: Int = 0, start: Double, end: Double, final: Bool) throws -> Data {
+    try doubaoJSON(["results": [["index": index, "text": text, "start_time": start, "end_time": end,
+                                 "is_interim": !final, "is_vad_finished": final]]])
+}
+
+@Test func shiftedTailCannotReplaceTheWholeUtterance() throws {
+    var transcript = DoubaoTranscript()
+    try transcript.consume(timedResult("前文", start: 0.32, end: 1.659, final: false))
+    try transcript.consume(timedResult("前文和后文", start: 0.32, end: 32.30, final: false))
+    #expect(throws: DoubaoError.self) {
+        try transcript.consume(timedResult("尾", start: 32.102, end: 64.519, final: true))
+    }
+    #expect(!transcript.complete)
+    #expect(transcript.finalSegmentCount == 0)
+    #expect(transcript.text == "前文和后文")
+}
+
+@Test func shorterCorrectionAndSeparateRepeatedSpeechAreValid() throws {
+    var transcript = DoubaoTranscript()
+    try transcript.consume(timedResult("百分之四", start: 0.29, end: 2.919, final: false))
+    try transcript.consume(timedResult("4%", start: 0.30, end: 3.4, final: true))
+    try transcript.consume(timedResult("4%", index: 1, start: 4, end: 6, final: true))
+    #expect(transcript.finalText == "4%4%")
+    #expect(transcript.complete)
+}
+
 @Test func unindexedNewFinalCannotSilentlyReplaceAnEarlierSegment() throws {
     var transcript = DoubaoTranscript()
     func final(_ text: String) throws -> Data { try doubaoJSON(["results": [["text": text, "is_interim": false, "is_vad_finished": true]]]) }
@@ -191,6 +241,7 @@ private final class TestDoubaoSocket: DoubaoSocket, @unchecked Sendable {
     var holdCompletion = false
     var onAbortDiscovery = false
     var repeatedAfterFinish: Data?
+    var resultsBeforeFinish: [Data] = []
     var rejectDuringAudio = false
     var networkFailureDuringAudio = false
     var discoveryFailure = false
@@ -247,7 +298,10 @@ private final class TestDoubaoSocket: DoubaoSocket, @unchecked Sendable {
             let failure = DoubaoProtobuf.text(4, "SessionFailed") + DoubaoProtobuf.varint(5 << 3) + DoubaoProtobuf.varint(40_200_011)
             enqueue(failure)
         }
-        if name == "FinishSession", let repeatedAfterFinish {
+        if name == "FinishSession", !resultsBeforeFinish.isEmpty {
+            for result in resultsBeforeFinish { enqueue(Self.reply("", result: result)) }
+            enqueue(Self.reply("SessionFinished"))
+        } else if name == "FinishSession", let repeatedAfterFinish {
             enqueue(repeatedAfterFinish)
         } else if name == "FinishSession", !holdCompletion {
             enqueue(Self.reply("", result: try doubaoJSON(["results": [["index": 0, "text": "完整识别。", "is_interim": false, "is_vad_finished": true]]])))
@@ -308,6 +362,46 @@ private final class TestDoubaoSocket: DoubaoSocket, @unchecked Sendable {
     let extra = try #require(session["extra"] as? [String: Any])
     #expect(extra["cell_compress_rate"] as? Int == 4)
     #expect(extra["input_mode"] as? String == "shortcut_single")
+    #expect(try Data(contentsOf: path) == doubaoTestWAV())
+}
+
+@Test func doubaoFileReplayCountsOnlyAddedSilenceSeparately() async throws {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+    defer { try? FileManager.default.removeItem(at: path) }
+    var wav = doubaoTestWAV(samples: 800 * 320)
+    let start = 44 + 750 * 640
+    wav.replaceSubrange(start..<(start + 22 * 640), with: Data(count: 22 * 640))
+    try wav.write(to: path)
+    let socket = TestDoubaoSocket()
+    let result = try await DoubaoTranscriber(keyProvider: { "test-only" }, socketFactory: { _ in socket })
+        .transcribe(RecordedAudio(fileURL: path, durationMs: 16_000))
+    let attempt = try #require(result.metrics.protocolSessions?.last)
+    #expect(attempt.silencePaddingFrames == 53)
+    #expect(attempt.sentAudioFrames == 853)
+    #expect(result.metrics.audioDurationMs == 16_000)
+    #expect(result.metrics.uploadedBytes == 853 * 160)
+    #expect(try Data(contentsOf: path) == wav)
+}
+
+@Test func doubaoShiftedInterimKeepsPartialWithoutAutomaticReplay() async throws {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+    defer { try? FileManager.default.removeItem(at: path) }
+    try doubaoTestWAV().write(to: path)
+    let socket = TestDoubaoSocket()
+    socket.resultsBeforeFinish = try [
+        timedResult("第一句", start: 0.32, end: 1.659, final: false),
+        timedResult("第一句和第二句", start: 0.32, end: 32.30, final: false),
+        timedResult("尾", start: 32.617, end: 65.559, final: false)
+    ]
+    do {
+        _ = try await DoubaoTranscriber(keyProvider: { "test-only" }, socketFactory: { _ in socket })
+            .transcribe(RecordedAudio(fileURL: path, durationMs: 80))
+        Issue.record("An incomplete segment cannot supply a transcript")
+    } catch let failure as DoubaoTranscriptionFailure {
+        #expect(failure.partialText == "第一句和第二句")
+        #expect(failure.sessions?.count == 1)
+        #expect(failure.sessions?.last?.outcome == "failed")
+    }
     #expect(try Data(contentsOf: path) == doubaoTestWAV())
 }
 

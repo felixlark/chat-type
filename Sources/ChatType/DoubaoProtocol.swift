@@ -126,7 +126,11 @@ struct DoubaoReply: Sendable {
 /// replaced by late interim text. Ambiguous unindexed multi-segment replies fail
 /// explicitly instead of silently dropping earlier speech.
 struct DoubaoTranscript: Sendable {
-    struct Segment: Sendable { var text: String; var final: Bool }
+    struct Segment: Sendable {
+        let text: String
+        let final: Bool
+        let firstEnd: Double?
+    }
     private var order: [String] = []
     private(set) var finalSegmentCount = 0
     private var segments: [String: Segment] = [:]
@@ -160,9 +164,19 @@ struct DoubaoTranscript: Sendable {
                 }
             }
             if let old = segments[key], old.final && !final { continue }
+            // A long utterance can return a tail with the original index and
+            // a new time origin. It can overlap the *latest* preview but miss
+            // the entire first observation. Never seal or publish that tail.
+            let start = (result["start_time"] as? NSNumber)?.doubleValue
+            let end = (result["end_time"] as? NSNumber)?.doubleValue
+            if let firstEnd = segments[key]?.firstEnd, let start, start >= firstEnd {
+                throw DoubaoError.incomplete("识别（同段时间偏移，缺少前文）")
+            }
+            var firstEnd = segments[key]?.firstEnd
+            if firstEnd == nil, let start, let end, start >= 0, end > start { firstEnd = end }
             if final, segments[key]?.final != true { finalSegmentCount += 1 }
             if segments[key] == nil { order.append(key) }
-            segments[key] = Segment(text: text, final: final)
+            segments[key] = Segment(text: text, final: final, firstEnd: firstEnd)
         }
     }
 }

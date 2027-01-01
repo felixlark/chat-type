@@ -157,3 +157,37 @@ final class DoubaoGrowingPCM {
         return data
     }
 }
+
+/// Keep speech intact when the service rolls an unbroken utterance to a
+/// tail-only result. Extend an existing quiet gap only when speech resumes.
+/// These are 20 ms PCM16 frames. The recording and its clock never change.
+struct DoubaoPauseBoundary {
+    private var voiced = false
+    private var elapsed = 0
+    private var quiet = 0
+
+    mutating func paddingBefore(_ pcm: Data) -> Int {
+        let samples = pcm.count / 2
+        guard samples > 0 else { return 0 }
+        let energy = pcm.withUnsafeBytes { buffer in
+            var total: Int64 = 0
+            for index in 0..<samples {
+                let value = Int64(Int16(littleEndian: buffer.loadUnaligned(fromByteOffset: index * 2, as: Int16.self)))
+                total += value * value
+            }
+            return total
+        }
+        // About -52 dBFS. Ignore leading silence, brief consonant gaps and
+        // continuous speech. A naturally long pause already separates VADs.
+        if energy <= Int64(samples) * 82 * 82 {
+            if voiced { quiet += 1 }
+            return 0
+        }
+        defer { quiet = 0; voiced = true; elapsed += 1 }
+        if quiet >= 75 { elapsed = 0; return 0 }
+        elapsed += quiet
+        guard elapsed >= 750, quiet >= 12 else { return 0 }
+        elapsed = 0
+        return 75 - quiet
+    }
+}
