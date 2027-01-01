@@ -163,6 +163,12 @@ enum StreamingEvaluationCLI {
                 observations.receive(failure.sessions ?? [])
                 stages.asrSessions = failure.sessions; stages.asrPartialText = failure.partialText
             }
+            if t.provider == .doubaoIME {
+                // A failed polish must not hide a completed ASR or count it
+                // as a final transcript. Never infer a TLS cause from timing.
+                row["rawText"] = stages.asrText
+                row["polishInput"] = stages.polishInput
+            }
             stages.error = error.localizedDescription
             try recovery.record(RecoveryRecordInput(timestamp: Date(), sourceAudioURL: growing,
                 durationMs: durationMs, asrText: stages.asrText, polishText: stages.polishOutput,

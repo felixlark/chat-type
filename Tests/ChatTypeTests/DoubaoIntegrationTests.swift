@@ -838,3 +838,14 @@ private struct SafetyTestASR: Transcriber {
         #expect(result == nil)
     }
 }
+
+@Test func doubaoRejectsInsertedPrefixWithoutDiscardingSeparateWordRepair() {
+    let original = "一部讲话的智能手机，先生出软件服务的又一重要举措，也是顺应互联网时代管理偏平化的趋势。"
+    let response = "一部可以讲话的智能手机；都是先生出软件服务的又一重要举措。也是顺应互联网时代管理扁平化的趋势。"
+    let result = DoubaoPolishSafety.preservingIndependentSpelling(original: original, rewritten: response)
+    #expect(result == original.replacingOccurrences(of: "偏平化", with: "扁平化"))
+    let changed = response.replacingOccurrences(of: "都是", with: "禁止")
+    #expect(DoubaoPolishSafety.preservingIndependentSpelling(original: original, rewritten: changed) == result)
+    let ambiguous = response.replacingOccurrences(of: "都是", with: "禁止继续")
+    #expect(DoubaoPolishSafety.preservingIndependentSpelling(original: original, rewritten: ambiguous) == nil)
+}

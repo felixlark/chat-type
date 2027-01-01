@@ -39,7 +39,11 @@ enum DoubaoPolishSafety {
                       b[..<addition.range.lowerBound] + b[addition.range.upperBound...] == a else { return nil }
                 restored = true
             } else {
-                guard !a.contains(modal), isWordRepair(String(a), String(b)) else { return nil }
+                guard !a.contains(modal), !a.isEmpty else { return nil }
+                // A service can prepend filler in a third, otherwise identical
+                // clause. Ignore that entire change, keeping the original.
+                if b.hasSuffix(a) { continue }
+                guard isWordRepair(String(a), String(b)) else { return nil }
                 accepted += original[cursor..<a.startIndex] + b
                 cursor = a.endIndex
             }
