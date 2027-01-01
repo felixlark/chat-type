@@ -5,6 +5,10 @@ struct DoubaoSessionAttempt: Codable, Sendable, Equatable {
     var outcome: String
     var code: Int? = nil
     var reason: String? = nil
+    var phase: String? = nil
+    var elapsedMs: Int? = nil
+    var sentAudioFrames: Int? = nil
+    var sessionStartedMs: Int? = nil
 }
 
 enum DoubaoSessionAudit {
@@ -25,6 +29,20 @@ struct DictationStageAudit: Codable, Sendable, Equatable {
     var asrPartialText: String? = nil
     var asrSessions: [DoubaoSessionAttempt]? = nil
     var polishProtectionReason: String? = nil
+    // Store extra text only for a partial adoption. Otherwise the selected
+    // text is already represented by the input or the provider output.
+    var partialPolishText: String? = nil
+    var explicitNoRewrite: Bool? = nil
+
+    var selectedPolishText: String? {
+        partialPolishText ?? (polishProtectionReason == nil ? polishOutput : polishInput)
+    }
+
+    mutating func recordProtection(_ result: TextPolishResult) {
+        explicitNoRewrite = result.explicitNoRewrite ? true : nil
+        polishProtectionReason = result.protectionReason
+        partialPolishText = result.protectionReason != nil && result.applied ? result.text : nil
+    }
 
     func merging(_ update: Self) -> Self {
         var result = self
@@ -40,7 +58,11 @@ struct DictationStageAudit: Codable, Sendable, Equatable {
         result.partialAudio = update.partialAudio ?? partialAudio
         result.asrPartialText = update.asrPartialText ?? asrPartialText
         result.asrSessions = update.asrSessions ?? asrSessions
-        result.polishProtectionReason = update.polishProtectionReason ?? polishProtectionReason
+        if update.polishOutput != nil || update.polishProtectionReason != nil {
+            result.polishProtectionReason = update.polishProtectionReason
+            result.partialPolishText = update.partialPolishText
+            result.explicitNoRewrite = update.explicitNoRewrite
+        }
         return result
     }
 }

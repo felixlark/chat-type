@@ -23,6 +23,7 @@ struct TextPolishResult: Sendable, Equatable {
     let estimatedOutputTokens: Int
     var providerText: String? = nil
     var protectionReason: String? = nil
+    var explicitNoRewrite = false
 }
 
 protocol TextPolishing: Sendable {

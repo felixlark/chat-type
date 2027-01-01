@@ -427,3 +427,11 @@ Acceptance covers 17k+ library opening, bilingual search, source grouping, pagin
 ### Build132 recognition fidelity
 
 For Doubao ASR, the bundled Opus encoder explicitly uses AUDIO, constant64kbps and the existing20ms frames; StartSession uses compression ratio4 and single-toggle mode. Do not restore automatic VOIP/VBR defaults merely because requests still succeed: matched-WAV tests showed lost mixed-language terms. Raw recovery WAVs and ChatGPT routing are unaffected. See [quality investigation](doubao-recognition-quality-2026-11-15.md) for the measured scope, failed hypotheses and acceptance requirements.
+
+
+## 豆包会话停滞与整理保真（候选）
+
+- 连接建立、音频发送和会话收尾期间，使用当前网络会话的 `timeoutIntervalForRequest` 作为无进展等待间隔。等待采集下一帧时暂停计时。停录后只有新增确认段可以延长等待，空结果和重复结果不延长。超时终止当前连接，记录阶段和耗时，保留原声与已取得的文字。超时后不自动重发，手动 Retry 沿用原路线与一次预算。只有精确的服务发现错误且从未取得识别文字时才按原有预算重连。
+- 含许可、禁止、义务等词的分句发生变化时，保留识别原文，历史记录保留整理服务返回和保护原因。仅在分句可对齐且受保护分句只是新增情态词时，尝试保留其他分句的单字修订。要求拼音同音或仅声母送气不同、原来单字成词而新字能与相邻字组词。原文含用户要求原样保留的词时跳过局部修订。沿用原标点并再查保护条件。分词和读音判断有误差，无法保证同音字正确。
+- 豆包评估记录服务回包、选用稿和终稿，区分整段保留、局部修订和采用回包。每次连接分别记录收到 SessionStarted 的耗时与本地已发完的音频帧数。发送完成不能证明服务端收到或识别了该帧。旧记录缺字段时视为未知。
+- `streaming-evaluate` 仅在豆包评估时记录字幕回调时刻、字数、回改后缀长度以及停录前末版与识别稿、终稿的字符编辑距离。比例的分母为两版较长的字数，计标点和空白。停录前没有非空字幕时不报告换稿比例。指标不含屏幕绘制和目标框插入，旧签装版不能回填这些数值。

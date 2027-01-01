@@ -49,11 +49,14 @@ enum StreamingEvaluationCLI {
         let attemptID = UUID()
         try header(pcmBytes: 0).write(to: growing)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: growing.path)
-        let auth = ChatGPTAuthManager()
-        if t.needsChatGPT { await auth.prewarmSession() }
+        // The two allowed evaluation routes are checked above. A Doubao-only
+        // evaluation has no reason to open the ChatGPT account store.
+        let auth = t.provider == .chatGPTManagedAuth ? ChatGPTAuthManager() : nil
+        await auth?.prewarmSession()
         let observations = Observations()
         // A detached producer keeps the actual capture clock running even while
         // the main actor persists a large first snapshot or opens the socket.
+        let boundary = t.provider == .doubaoIME ? DoubaoPreviewBoundary() : nil
         let captureTick = ProcessingTiming.now()
         let began = ContinuousClock().now
         let capturePCM = pcm
@@ -68,10 +71,10 @@ enum StreamingEvaluationCLI {
                 try await clock.sleep(until: began.advanced(by: .nanoseconds(Int64(end) * 1_000_000_000 / 32_000)))
                 try handle.write(contentsOf: capturePCM[offset..<end]); offset = end
             }
-            let stop = ProcessingTiming.now()
+            let (stop, caption) = boundary?.stop() ?? (ProcessingTiming.now(), nil)
             try handle.seek(toOffset: 0); try handle.write(contentsOf: header(pcmBytes: capturePCM.count))
             try handle.synchronize()
-            return (stop, ProcessingTiming.milliseconds(since: stop))
+            return (stop, ProcessingTiming.milliseconds(since: stop), caption)
         }
         defer { capture.cancel() }
         try recovery.record(RecoveryRecordInput(timestamp: Date(), sourceAudioURL: growing,
@@ -82,9 +85,10 @@ enum StreamingEvaluationCLI {
             observations.receive(sessions)
             try recovery.recordASRSessions(audioURL: growing, attemptID: attemptID, sessions: sessions)
         }
-        let live = t.provider == .doubaoIME ? DoubaoLiveRecognition(url: growing, sessionAudit: sessionAudit) : nil
+        let live = t.provider == .doubaoIME ? DoubaoLiveRecognition(
+            url: growing, boundary: boundary, sessionAudit: sessionAudit) : nil
         defer { live?.cancel() }
-        let (stopTick, sealMs) = try await capture.value
+        let (stopTick, sealMs, lastCaption) = try await capture.value
         var audio = RecordedAudio(fileURL: growing, durationMs: pcm.count * 1000 / 32_000)
         try recovery.finishRecording(audio, outcome: "recorded")
         if let live { audio.cloudTranscript = live.finish(audio) }
@@ -98,11 +102,16 @@ enum StreamingEvaluationCLI {
                 appName: nil, appBundleIdentifier: nil, outcome: "processing", errorMessage: stages.error,
                 snapshot: t, attemptID: attemptID, stages: stages, injectionSnapshot: config.injection))
         }
-        let pipeline = DictationPipeline(transcriber: ChatGPTTranscriber(authManager: auth, config: t,
-            usesLocalSpeechForFiles: false).selectedRoute, normalizer: TerminologyNormalizer(),
+        let transcriber: any Transcriber
+        if let auth {
+            transcriber = ChatGPTTranscriber(authManager: auth, config: t, usesLocalSpeechForFiles: false).selectedRoute
+        } else {
+            transcriber = DoubaoTranscriber()
+        }
+        let pipeline = DictationPipeline(transcriber: transcriber, normalizer: TerminologyNormalizer(),
             importedEntries: t.activeDictionaryEntries, hintTerms: t.prioritizedHintTerms,
             textPolisher: t.textPolish.isEnabled ? OpenAICompatibleTextPolisher(config: t.textPolish,
-                chatGPTAuthProvider: auth, chatGPTAuthAvailable: t.needsChatGPT && auth.authSnapshot().state == .ready) : nil,
+                chatGPTAuthProvider: auth, chatGPTAuthAvailable: auth?.authSnapshot().state == .ready) : nil,
             alignmentEnabled: t.terminologyAlignmentEnabled, correctionsEnabled: t.correctionRulesEnabled,
             audit: audit)
         var row: [String: Any] = ["mode": "paced-growing-WAV-production-live-worker-with-durable-audit",
@@ -136,6 +145,16 @@ enum StreamingEvaluationCLI {
             row["polishInput"] = result.stages?.polishInput
             row["polishProviderOutput"] = result.stages?.polishOutput
             row["polishProtectionReason"] = result.stages?.polishProtectionReason
+            if t.provider == .doubaoIME, let stages = result.stages, let selected = stages.selectedPolishText {
+                row["selectedPolishText"] = selected
+                if stages.explicitNoRewrite == true {
+                    row["polishSelection"] = "noRewrite"
+                    row["polishProviderOutput"] = ""
+                } else {
+                    row["polishSelection"] = stages.partialPolishText != nil ? "partial"
+                        : (stages.polishProtectionReason == nil ? "provider" : "original")
+                }
+            }
         } catch {
             row["status"] = "failed"; row["error"] = error.localizedDescription
             row["stopToFailureMs"] = ProcessingTiming.milliseconds(since: stopTick)
@@ -144,11 +163,30 @@ enum StreamingEvaluationCLI {
                 observations.receive(failure.sessions ?? [])
                 stages.asrSessions = failure.sessions; stages.asrPartialText = failure.partialText
             }
+            if t.provider == .doubaoIME {
+                // A failed polish must not hide a completed ASR or count it
+                // as a final transcript. Never infer a TLS cause from timing.
+                row["rawText"] = stages.asrText
+                row["polishInput"] = stages.polishInput
+            }
             stages.error = error.localizedDescription
             try recovery.record(RecoveryRecordInput(timestamp: Date(), sourceAudioURL: growing,
                 durationMs: durationMs, asrText: stages.asrText, polishText: stages.polishOutput,
                 appName: nil, appBundleIdentifier: nil, outcome: "error", errorMessage: stages.error,
                 snapshot: t, attemptID: attemptID, stages: stages, injectionSnapshot: config.injection))
+        }
+        if let live, let changes = await live.state.previewChanges {
+            row["previewChanges"] = previewRows(changes, start: captureTick, stop: stopTick)
+        }
+        if let lastCaption, !lastCaption.isEmpty {
+            row["captionCharactersAtStop"] = lastCaption.count
+            for (key, name) in [("rawText", "ASR"), ("finalText", "Final")] {
+                if let text = row[key] as? String {
+                    let distance = captionEdits(lastCaption, text)
+                    row["captionTo" + name + "Edits"] = distance
+                    row["captionTo" + name + "EditRatio"] = Double(distance) / Double(max(lastCaption.count, text.count))
+                }
+            }
         }
         if let live, let tick = await live.state.firstTextAtNs {
             row["firstPreviewMs"] = Double(tick - captureTick) / 1_000_000
@@ -164,7 +202,37 @@ enum StreamingEvaluationCLI {
         print("Streaming evaluation \(row["status"] ?? "unknown"); evidence retained.")
     }
 
+    // These are recognizer revisions, not HUD renders. The producer's stop
+    // timestamp excludes queued refinements delivered after the last PCM frame.
+    static func previewRows(_ changes: [DoubaoLiveState.PreviewChange],
+                            start: UInt64, stop: UInt64) -> [[String: Any]] {
+        changes.map { change in
+            ["elapsedMs": Double(change.tick - start) / 1_000_000,
+             "duringCapture": change.tick < stop, "characters": change.length,
+             "replacedSuffixCharacters": change.replacedSuffix]
+        }
+    }
+
     private static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+    // Outside the timed path. Compare graphemes directly, including punctuation.
+    static func captionEdits(_ before: String, _ after: String) -> Int {
+        let common = zip(before, after).lazy.prefix(while: { $0 == $1 }).count
+        let a = before.dropFirst(common), b = after.dropFirst(common)
+        let suffix = zip(a.reversed(), b.reversed()).lazy.prefix(while: { $0 == $1 }).count
+        let target = Array(b.dropLast(suffix))
+        var row = Array(0...target.count)
+        for source in a.dropLast(suffix) {
+            var diagonal = row[0]
+            row[0] += 1
+            for j in target.indices {
+                let old = row[j + 1]
+                row[j + 1] = min(old + 1, row[j] + 1, diagonal + (source == target[j] ? 0 : 1))
+                diagonal = old
+            }
+        }
+        return row[target.count]
+    }
+
     static func header(pcmBytes: Int) -> Data {
         var data = Data("RIFF".utf8)
         func append<T: FixedWidthInteger>(_ value: T) { var v = value.littleEndian; withUnsafeBytes(of: &v) { data.append(contentsOf: $0) } }

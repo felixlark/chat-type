@@ -291,12 +291,12 @@ struct HistoryRecordPresentation: Sendable, Equatable {
             to: selectedStages?.polishInput
         )
         self.correctionChanges = HistoryTextChangeAnalyzer.summarize(
-            from: selectedStages?.correctionInput ?? selectedStages?.polishOutput,
+            from: selectedStages?.correctionInput ?? selectedStages?.selectedPolishText,
             to: selectedStages?.finalText
         )
 
         let summary = selected?.stages.finalText
-            ?? selected?.stages.polishOutput
+            ?? selected?.stages.selectedPolishText
             ?? selected?.stages.asrText
             ?? record.asrText
             ?? record.polishText
@@ -517,7 +517,7 @@ struct HistoryRecordPresentation: Sendable, Equatable {
             polishDetail = "已关闭"
         } else if hasPolish, stages.polishProtectionReason != nil {
             polishState = .complete
-            polishDetail = "保留原文"
+            polishDetail = stages.partialPolishText != nil ? "局部修订" : "保留原文"
         } else if hasPolish, hasFinal || stages.error == nil {
             polishState = .complete
             polishDetail = snapshot.textPolish.provider.modelLabel(config: snapshot.textPolish)
@@ -537,7 +537,7 @@ struct HistoryRecordPresentation: Sendable, Equatable {
         if hasFinal {
             correctionState = .complete
             let changes = HistoryTextChangeAnalyzer.summarize(
-                from: stages.correctionInput ?? stages.polishOutput,
+                from: stages.correctionInput ?? stages.selectedPolishText,
                 to: stages.finalText
             )
             if !snapshot.correctionRulesEnabled {
@@ -650,7 +650,7 @@ struct HistoryRecordPresentation: Sendable, Equatable {
         }
 
         var outputNote: String?
-        var outputText = stages.polishOutput
+        var outputText = stages.selectedPolishText
         var outputFailure = polishFailure
         if attempt.resolvedKind == .asrOnly {
             outputNote = "仅诊断"
@@ -658,7 +658,7 @@ struct HistoryRecordPresentation: Sendable, Equatable {
             outputFailure = false
         } else if stages.finalText?.isEmpty == false {
             outputText = stages.finalText
-            let comparisonSource = stages.correctionInput ?? stages.polishOutput
+            let comparisonSource = stages.correctionInput ?? stages.selectedPolishText
             let changes = HistoryTextChangeAnalyzer.summarize(
                 from: comparisonSource,
                 to: stages.finalText

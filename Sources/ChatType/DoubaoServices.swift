@@ -153,13 +153,20 @@ struct DoubaoTextOrganizer: TextPolishing {
             try stream.consume(line: line.hasSuffix("\r") ? String(line.dropLast()) : line)
         }
         let result = try stream.result(originalText: text)
-        if DoubaoPolishSafety.hasDetachedNegatedPredicate(original: text, rewritten: result) {
+        if let reason = DoubaoPolishSafety.protectionReason(original: text, rewritten: result) {
+            if SelfMappedPolishLiterals(transcript: text, entries: terminologyEntries).literals.isEmpty,
+               let safe = DoubaoPolishSafety.preservingIndependentSpelling(original: text, rewritten: result) {
+                return TextPolishResult(text: safe, provider: .doubaoIME, applied: true,
+                    estimatedInputTokens: 0, estimatedOutputTokens: 0, providerText: result,
+                    protectionReason: "已保留原句的否定、许可和要求，仅采用其他分句的局部字词修订。")
+            }
             return TextPolishResult(text: text, provider: .doubaoIME, applied: false,
                 estimatedInputTokens: 0, estimatedOutputTokens: 0, providerText: result,
-                protectionReason: "豆包整理拆开了否定动作与后文，已保留识别原文。")
+                protectionReason: reason)
         }
         return TextPolishResult(text: result, provider: .doubaoIME, applied: result != text,
-                                estimatedInputTokens: 0, estimatedOutputTokens: 0)
+                                estimatedInputTokens: 0, estimatedOutputTokens: 0,
+                                explicitNoRewrite: stream.noRewrite && stream.completedText == "")
         } catch {
             if let partial = stream.partialText {
                 throw DoubaoOrganizationFailure(partialText: partial, detail: error.localizedDescription)
