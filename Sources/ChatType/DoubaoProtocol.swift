@@ -170,8 +170,8 @@ struct DoubaoTranscript: Sendable {
             let end = (result["end_time"] as? NSNumber)?.doubleValue
             // If early captions never arrived, even a shifted tail may still
             // overlap the first observation. It cannot outlast the wire audio.
-            if final, let end, let audioFrameCount, end > Double(audioFrameCount) / 50 {
-                throw DoubaoError.incomplete("识别（终稿时间超出已发送音频）")
+            if let end, let audioFrameCount, end > Double(audioFrameCount) / 50 {
+                throw DoubaoError.incomplete("识别（字幕时间超出已发送音频）")
             }
             if let firstEnd = segments[key]?.firstEnd, let start, start >= firstEnd {
                 throw DoubaoError.incomplete("识别（同段时间偏移，缺少前文）")

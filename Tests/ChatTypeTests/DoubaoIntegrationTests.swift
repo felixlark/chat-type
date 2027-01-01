@@ -394,17 +394,19 @@ private final class TestDoubaoSocket: DoubaoSocket, @unchecked Sendable {
     #expect(try Data(contentsOf: path) == wav)
 }
 
-@Test func doubaoLateFirstPreviewCannotHideAnImpossibleFinalTimestamp() async throws {
+@Test(arguments: [false, true])
+func doubaoLateFirstPreviewCannotHideAnImpossibleTimestamp(shiftedPreview: Bool) async throws {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
     defer { try? FileManager.default.removeItem(at: path) }
     try doubaoTestWAV().write(to: path)
     let socket = TestDoubaoSocket()
     // Scaled to four 20ms frames. The spans overlap, but the tail
     // claims to extend well beyond the end of the transmitted stream.
-    socket.resultsBeforeFinish = try [
-        timedResult("保留原预览", start: 0, end: 0.079, final: false),
-        timedResult("尾", start: 0.078, end: 0.158, final: true)
-    ]
+    socket.resultsBeforeFinish = [try timedResult("保留原预览", start: 0, end: 0.079, final: false)]
+    if shiftedPreview {
+        socket.resultsBeforeFinish.append(try timedResult("尾", start: 0.078, end: 0.158, final: false))
+    }
+    socket.resultsBeforeFinish.append(try timedResult("尾", start: 0.078, end: 0.158, final: true))
     do {
         _ = try await DoubaoTranscriber(keyProvider: { "test-only" }, socketFactory: { _ in socket })
             .transcribe(RecordedAudio(fileURL: path, durationMs: 80))
@@ -421,9 +423,9 @@ private final class TestDoubaoSocket: DoubaoSocket, @unchecked Sendable {
     try doubaoTestWAV().write(to: path)
     let socket = TestDoubaoSocket()
     socket.resultsBeforeFinish = try [
-        timedResult("第一句", start: 0.32, end: 1.659, final: false),
-        timedResult("第一句和第二句", start: 0.32, end: 32.30, final: false),
-        timedResult("尾", start: 32.617, end: 65.559, final: false)
+        timedResult("第一句", start: 0, end: 0.02, final: false),
+        timedResult("第一句和第二句", start: 0, end: 0.06, final: false),
+        timedResult("尾", start: 0.04, end: 0.08, final: false)
     ]
     do {
         _ = try await DoubaoTranscriber(keyProvider: { "test-only" }, socketFactory: { _ in socket })
