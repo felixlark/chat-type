@@ -11,6 +11,7 @@
 
 ## Unreleased
 
+- History now loads the ten most recent metadata summaries on first open and fetches older cursor pages on demand. Full-record detail, audio, filters and search remain available across the complete local archive.
 - Capture empty native text targets only from a definite empty value or `AXPlaceholderValue` with zero characters, cross-check `AXNumberOfCharacters` when available, never use `AXTitle` as a placeholder, and fall back if a later readable selection differs from the frozen anchor. Route every captured text control through one verified native paste.
 - Re-read Accessibility security and editability capabilities immediately before the paste event; a target that becomes secure, read-only, disabled, or otherwise non-insertable during recording receives no key event and falls back to the clipboard.
 - Check clipboard ownership both before returning the copied fallback and before sending the key event; a concurrent clipboard takeover keeps the user's new clipboard contents and surfaces `clipboardChanged` without a key event.
