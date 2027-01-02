@@ -120,4 +120,14 @@
 
 在原案授权范围内，核输入、润色保真和安装版交互。
 
-SmartShadow 自然触发本组织巡检时，当轮主管按[主管巡检与上报条件](https://github.com/felixlark/smart-shadow/blob/main/TEAM.md#a40-巡检与秘书逐案接办)履职，逐项核对本根[主管巡检点](主管巡检点.md)。
+SmartShadow 自然触发本组织巡检时，当轮主管按[主管巡检与上报条件](https://github.com/felixlark/smart-shadow/blob/main/TEAM.md#a40-巡检与秘书逐案接办)履职，逐项核对本根[主管巡检点](#主管巡检点)。
+
+## 主管巡检点
+
+### chat-type 巡检点
+
+SmartShadow 错峰巡检时，本组织主管按[主管巡检与上报条件](https://github.com/felixlark/smart-shadow/blob/main/TEAM.md#a40-巡检与秘书逐案接办)核对以下专项，在组织内办理、复验并回原案。
+
+#### 专项核查
+
+抽核转写样本的输入完整性、耗时与重复插入记录。中断后的续写须能追溯到同一份输入，记录缺失段，勿复制原音频或私密正文。
